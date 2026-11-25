@@ -61,6 +61,7 @@ type Item struct {
 
 	// 记事专用
 	Pinned bool `json:"pinned,omitempty"` // 置顶记事，显示在列表最上面
+	ProjPinned bool `json:"projPinned,omitempty"` // 仅项目内置顶：筛到所属项目时才置顶，主界面与普通记事一样
 
 	// 待办专用：三档优先级——紧急（Urgent）/ 普通（两者皆 false）/ 非紧急（Low）
 	Urgent   bool      `json:"urgent,omitempty"`
@@ -999,6 +1000,7 @@ func dateInRange(t time.Time, f FilterState) bool {
 type ListRow struct {
 	Item *Item
 	Prob *Problem
+	PinTop bool // 置顶在当前视图是否生效（全局置顶 / 命中筛选的项目置顶），visibleRows 计算
 }
 
 const (
@@ -1009,13 +1011,38 @@ const (
 	grpFeed       = 4 // 记录流：记事/已完成待办/问题，按时间倒序
 )
 
+// pinEffective 判断记录的置顶在当前视图是否生效：
+// 全局置顶永远生效；「仅项目内置顶」只有筛选到该记录所属的某个具体项目时才生效，
+// 主界面（全部项目）或分类筛选下按普通记事对待（排序、天数窗口都一样）。
+func (d *StoreData) pinEffective(it Item) bool {
+	if it.Pinned {
+		return true
+	}
+	if !it.ProjPinned {
+		return false
+	}
+	fid := d.FilterProjectID
+	if fid == "" || fid == FilterAll {
+		return false
+	}
+	if _, isCat := parseCatFilter(fid); isCat {
+		return false
+	}
+	for _, pid := range itemProjects(it) {
+		if pid == fid {
+			return true
+		}
+	}
+	return false
+}
+
 func rowGroup(r ListRow) int {
 	if r.Prob != nil {
 		return grpFeed
 	}
 	it := r.Item
 	switch {
-	case it.Type == TypeNote && it.Pinned:
+	case it.Type == TypeNote && r.PinTop:
 		return grpPinnedNote
 	case it.Type == TypeTodo && !it.Done && it.Urgent:
 		return grpUrgentTodo
@@ -1039,9 +1066,9 @@ func isPendingTodoRow(r ListRow) bool {
 	return r.Item != nil && r.Item.Type == TypeTodo && !r.Item.Done
 }
 
-// isPinnedNoteRow 置顶记事（列表最顶，不受天数窗口限制）
+// isPinnedNoteRow 置顶记事（列表最顶，不受天数窗口限制；含当前视图生效的项目置顶）
 func isPinnedNoteRow(r ListRow) bool {
-	return r.Item != nil && r.Item.Type == TypeNote && r.Item.Pinned
+	return r.Item != nil && r.Item.Type == TypeNote && r.PinTop
 }
 
 // isFeedRow 记录流行（试机记录区：记事/已完成待办/问题）
@@ -1107,18 +1134,20 @@ func (d *StoreData) visibleRows(items []Item, probs []Problem, filter FilterStat
 
 	for i := range items {
 		it := items[i]
+		eff := d.pinEffective(it)
 		if filter.Active() {
 			if !d.matchItem(it, filter) {
 				continue
 			}
 		} else {
-			// 置顶记事与未完成待办不受天数窗口限制（不能因为创建得早就消失）
-			always := it.Pinned || (it.Type == TypeTodo && !it.Done)
+			// 生效的置顶记事与未完成待办不受天数窗口限制（不能因为创建得早就消失）；
+			// 仅项目内置顶在主界面不生效 → 和普通记事一样受天数窗口约束
+			always := eff || (it.Type == TypeTodo && !it.Done)
 			if !passProjectTime(itemProjects(it), it.Time, always) {
 				continue
 			}
 		}
-		rows = append(rows, ListRow{Item: &it})
+		rows = append(rows, ListRow{Item: &it, PinTop: it.Type == TypeNote && eff})
 	}
 	for i := range probs {
 		p := probs[i]

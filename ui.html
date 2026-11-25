@@ -183,6 +183,7 @@ div, input, textarea { box-sizing: border-box; }
 .card.prob-card.prob-resolved { opacity: 0.62; border-left-color: #c9d6cf; background: #f6f8f7; }
 .tag.prob-tag { background: #efe3fa; color: #8a5bbf; }
 .tag.pin-tag { background: #d9f2e8; color: #1e9e72; }
+.tag.proj-pin-tag { background: #e3ecf7; color: #4a6fa5; }
 .expand-arrow { margin-left: 6px; color: #8a5bbf; font-size: 8pt; vertical-align: middle; white-space: nowrap; }
 
 .prob-body {
@@ -237,6 +238,7 @@ div, input, textarea { box-sizing: border-box; }
 }
 .btn-pin:hover { background: #e2efe8; color: #2fb98d; }
 .btn-pin.on { background: #2fb98d; color: #ffffff; }
+.btn-pin.proj { background: #5b84b8; color: #ffffff; }
 
 .chk {
   width: 16px; height: 16px; margin-right: 6px; vertical-align: middle;
@@ -350,7 +352,7 @@ div, input, textarea { box-sizing: border-box; }
    这里的数值要与 main.go 的 dlgDefaults 保持一致；
    最高的是待办框（约 492 外高），所以 main.go 里 minWinH 取 480（放不下时 body 滚动）。
    尺寸可拖拉：右下角 .dlg-grip 拖动改宽高（main.go dlgDragTick），大小存 工作记录.json */
-#dlg-note { width: 440px; height: 396px; }
+#dlg-note { width: 440px; height: 420px; }
 #dlg-todo { width: 440px; height: 470px; }
 #dlg-proj { width: 440px; height: 400px; }
 #dlg-prob { width: 440px; height: 380px; }
@@ -461,6 +463,9 @@ div, input, textarea { box-sizing: border-box; }
 }
 .toggle-urgent:hover { background: #e2efe8; }
 .toggle-urgent.on { background: #f0a03c; color: #ffffff; border-color: #f0a03c; }
+#note-pin-proj.on { background: #5b84b8; border-color: #5b84b8; }
+#note-pin-on.on { background: #2fb98d; border-color: #2fb98d; }
+#note-pin-off.on { background: #8aa396; border-color: #8aa396; }
 #todo-low.on { background: #8aa396; border-color: #8aa396; color: #ffffff; }
 
 /* project manage: cat -> rows of exactly 4 cells -> add row */
@@ -506,7 +511,7 @@ div, input, textarea { box-sizing: border-box; }
 <div id="app">
   <!-- topbar -->
   <div id="topbar" -gohl-drag>
-    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v3.6</span></div>
+    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v3.7</span></div>
     <div id="filter-btn" data-act="filter-toggle">
       <span class="label" id="filter-label">全部项目</span><span class="arrow">▼</span>
     </div>
@@ -574,6 +579,16 @@ div, input, textarea { box-sizing: border-box; }
     <div class="dlg-body">
       <textarea id="note-text" placeholder="记录一点什么..."></textarea>
       <div class="hl-tip">用 <span class="hl">**文字**</span> 或 <span class="hl">==文字==</span> 包住部分文字即可高亮</div>
+      <div class="dlg-row" style="height:25px;">
+        <div class="dlg-label">置顶</div>
+        <div id="note-pin-off" class="toggle-urgent on" data-act="note-pin-off" style="width:56px;">不置顶</div>
+        <div id="note-pin-on" class="toggle-urgent" data-act="note-pin-on" style="width:48px;">置顶</div>
+        <div id="note-pin-proj" class="toggle-urgent" data-act="note-pin-proj" style="width:72px;" title="仅项目内置顶：筛选到所属项目时才显示在最上方">仅项目内</div>
+      </div>
+      <div class="dlg-row" style="height:22px;">
+        <div class="dlg-label"></div>
+        <div style="width:1*;font-size:7.5pt;color:#9ab5a8;overflow:hidden;white-space:nowrap;">仅项目内：筛到该项目才置顶，否则按普通排序</div>
+      </div>
       <div class="dlg-row" style="height:25px;margin-top:2px;">
         <div class="dlg-label">附件链接</div>
         <div class="btn-sm" data-act="pick-file">选文件</div>
@@ -599,12 +614,6 @@ div, input, textarea { box-sizing: border-box; }
         <div class="dlg-label">时间</div>
         <input id="note-date" type="text" class="dlg-input" style="width:132px;"></input>
         <input id="note-time" type="text" class="dlg-input" style="width:96px;margin-left:6px;"></input>
-      </div>
-      <div class="dlg-row" style="height:25px;">
-        <div class="dlg-label">置顶</div>
-        <div id="note-pin-on" class="toggle-urgent" data-act="note-pin-on" style="width:60px;">置顶</div>
-        <div id="note-pin-off" class="toggle-urgent on" data-act="note-pin-off" style="width:60px;">不置顶</div>
-        <div style="width:1*;font-size:7.5pt;color:#9ab5a8;padding-left:6px;">置顶显示在列表最上面</div>
       </div>
     </div>
     <div class="dlg-foot">

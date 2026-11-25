@@ -683,3 +683,69 @@ func TestRenderTextNewline(t *testing.T) {
 		t.Fatalf("无换行回归: %q", got)
 	}
 }
+
+// 仅项目内置顶的作用域：主界面/分类筛选下按普通记事对待（排序+天数窗口），
+// 只有筛到所属具体项目时才置顶（那里旧记录也豁免天数窗口）。
+func TestProjPinnedScope(t *testing.T) {
+	d := testStore(t)
+	now := time.Now()
+	old := now.Add(-365 * 24 * time.Hour)
+	items := []Item{
+		{ID: "pp", Type: TypeNote, Text: "项目置顶", ProjectID: "分类-项目A", Time: old, ProjPinned: true},
+		{ID: "gp", Type: TypeNote, Text: "全局置顶", ProjectID: "分类-项目A", Time: old, Pinned: true},
+		{ID: "nm", Type: TypeNote, Text: "普通", ProjectID: "分类-项目A", Time: now},
+	}
+	ids := func(rows []ListRow) []string {
+		out := make([]string, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.Item.ID)
+		}
+		return out
+	}
+
+	// 主界面（全部项目）：项目置顶不生效 → 旧记录和普通记事一样被天数窗口滤掉
+	rows := d.visibleRows(items, nil, FilterState{})
+	if got := ids(rows); len(got) != 2 || got[0] != "gp" || got[1] != "nm" {
+		t.Fatalf("主界面应只剩全局置顶+近期记事: %v", got)
+	}
+	if !rows[0].PinTop || rows[1].PinTop {
+		t.Fatalf("主界面 PinTop 标记不对: %v", rows)
+	}
+
+	// 主界面 + 近期项目置顶记事：按时间进记录流，不去最上面
+	items[0].Time = now.Add(-2 * time.Hour)
+	rows = d.visibleRows(items, nil, FilterState{})
+	if got := ids(rows); len(got) != 3 || got[0] != "gp" || got[1] != "nm" || got[2] != "pp" {
+		t.Fatalf("主界面项目置顶应按普通记事排序: %v", got)
+	}
+	if rows[2].PinTop || rowGroup(rows[2]) != grpFeed {
+		t.Fatalf("主界面项目置顶应落记录流: %+v", rows[2])
+	}
+
+	// 筛到具体项目：项目置顶生效，旧记录也置顶到最上
+	items[0].Time = old
+	d.FilterProjectID = "分类-项目A"
+	rows = d.visibleRows(items, nil, FilterState{})
+	if got := ids(rows); len(got) != 3 || got[0] != "pp" {
+		t.Fatalf("项目视图项目置顶应在最上: %v", got)
+	}
+	if !rows[0].PinTop {
+		t.Fatalf("项目视图 PinTop 应为 true")
+	}
+
+	// 分类筛选：项目置顶不生效
+	d.FilterProjectID = catFilterValue("分类")
+	rows = d.visibleRows(items, nil, FilterState{})
+	if got := ids(rows); len(got) != 2 || got[0] != "gp" {
+		t.Fatalf("分类筛选项目置顶不应生效: %v", got)
+	}
+
+	// 多项目标记：筛到任一所属项目都生效
+	d.FilterProjectID = "分类-项目B"
+	multi := Item{ID: "mp", Type: TypeNote, Text: "多项目", ProjectID: "分类-项目A",
+		ProjectIDs: []string{"分类-项目A", "分类-项目B"}, Time: old, ProjPinned: true}
+	rows = d.visibleRows([]Item{multi}, nil, FilterState{})
+	if len(rows) != 1 || !rows[0].PinTop {
+		t.Fatalf("多项目置顶筛到项目B应生效: %v", ids(rows))
+	}
+}

@@ -1085,9 +1085,16 @@ func renderCard(it Item) string {
 			checked = " on"
 		}
 		chk = `<div class="chk` + checked + `" data-act="todo-toggle" data-id="` + it.ID + `">√</div>`
-	} else if it.Pinned {
-		cls += " note-pinned"
-		extraTags += `<span class="tag pin-tag">置顶</span>`
+	} else if it.Pinned || it.ProjPinned {
+		// 项目置顶只在当前视图生效时才给置顶底色；标签始终显示，主界面也能看出状态
+		if app.data.pinEffective(it) {
+			cls += " note-pinned"
+		}
+		if it.Pinned {
+			extraTags += `<span class="tag pin-tag">置顶</span>`
+		} else {
+			extraTags += `<span class="tag proj-pin-tag">项目置顶</span>`
+		}
 	}
 
 	textCls := "card-text"
@@ -1125,14 +1132,19 @@ func renderCard(it Item) string {
 		subHTML += `</div>`
 	}
 
-	// 置顶按钮（记事）
+	// 置顶按钮（记事）：绿=全局置顶，蓝=仅项目内置顶（点一下升为全局置顶）
 	pinHTML := ""
 	if it.Type == TypeNote {
 		pinCls := "btn-pin"
+		pinTitle := "置顶"
 		if it.Pinned {
 			pinCls += " on"
+			pinTitle = "取消置顶"
+		} else if it.ProjPinned {
+			pinCls += " proj"
+			pinTitle = "仅项目内置顶（点击改为全局置顶）"
 		}
-		pinHTML = `<div class="` + pinCls + `" data-act="note-pin" data-id="` + it.ID + `">钉</div>`
+		pinHTML = `<div class="` + pinCls + `" data-act="note-pin" data-id="` + it.ID + `" title="` + pinTitle + `">钉</div>`
 	}
 
 	// 卡片分三层：勾选框 | 可点击编辑区（文本+元信息+子待办） | 链接区 | 置顶
@@ -1541,10 +1553,17 @@ func onClick(elem *gohl.Element) {
 	case "note-pin-on":
 		app.gw.GetElementById("note-pin-on").AddClass("on")
 		app.gw.GetElementById("note-pin-off").RemoveClass("on")
+		app.gw.GetElementById("note-pin-proj").RemoveClass("on")
 
 	case "note-pin-off":
 		app.gw.GetElementById("note-pin-off").AddClass("on")
 		app.gw.GetElementById("note-pin-on").RemoveClass("on")
+		app.gw.GetElementById("note-pin-proj").RemoveClass("on")
+
+	case "note-pin-proj":
+		app.gw.GetElementById("note-pin-proj").AddClass("on")
+		app.gw.GetElementById("note-pin-on").RemoveClass("on")
+		app.gw.GetElementById("note-pin-off").RemoveClass("on")
 
 	case "manage-proj":
 		hideAllPanels()
@@ -2113,6 +2132,31 @@ func togglePin(id string) {
 		return
 	}
 	it.Pinned = !it.Pinned
+	if it.Pinned {
+		it.ProjPinned = false // 两种置顶互斥：升为全局置顶时清掉项目置顶
+	}
+	saveProject(pid)
+	renderList()
+}
+
+// toggleProjPin 翻转「仅项目内置顶」：与全局置顶互斥。
+// 设置后只有筛选到所属项目时才显示在最上方，主界面按普通记事排序。
+func toggleProjPin(id string) {
+	pid, i := app.findItemPos(id)
+	if i < 0 {
+		return
+	}
+	it := &app.items[pid][i]
+	if it.Type != TypeNote {
+		return
+	}
+	it.ProjPinned = !it.ProjPinned
+	if it.ProjPinned {
+		it.Pinned = false
+		showToast("已设为仅项目内置顶：筛到该项目时才在最上方")
+	} else {
+		showToast("已取消仅项目内置顶")
+	}
 	saveProject(pid)
 	renderList()
 }
@@ -2305,6 +2349,7 @@ const (
 	cmResolve = 13 // 问题已解决切换
 	cmAddLog  = 14 // 问题添加纪实
 	cmConvert = 15 // 记事↔待办相互转换
+	cmProjPin = 16 // 记事仅项目内置顶切换
 )
 
 // onMouseDown 鼠标按下：左键按在子界面拖拉把手 → 开始缩放；右键记录目标卡片 ID，等松开后再弹菜单
@@ -2393,6 +2438,11 @@ func showCardMenu(id string) {
 				label = "取消置顶"
 			}
 			appendMenuItem(menu, mfString, cmPin, label)
+			projLabel := "仅项目内置顶"
+			if it.ProjPinned {
+				projLabel = "取消仅项目内置顶"
+			}
+			appendMenuItem(menu, mfString, cmProjPin, projLabel)
 			appendMenuItem(menu, mfString, cmConvert, "转为待办")
 		} else {
 			appendMenuItem(menu, mfString, cmConvert, "转为记事")
@@ -2430,6 +2480,8 @@ func showCardMenu(id string) {
 		toggleProbResolved(id)
 	case cmPin:
 		togglePin(id)
+	case cmProjPin:
+		toggleProjPin(id)
 	case cmConvert:
 		convertItem(id)
 	case cmDelete:
@@ -2464,6 +2516,7 @@ func applyConversion(it Item) (Item, string) {
 		// 记事 → 待办
 		it.Type = TypeTodo
 		it.Pinned = false
+		it.ProjPinned = false
 		it.Urgent = false
 		it.Low = false
 		it.Done = false
@@ -2495,6 +2548,7 @@ func applyConversion(it Item) (Item, string) {
 		it.DueTime = ""
 		it.SubTodos = nil
 		it.Pinned = false
+		it.ProjPinned = false
 		return it, "已转为记事"
 	}
 	return it, ""
@@ -2873,7 +2927,7 @@ var dlgLimits = map[string][4]int{
 // dlgDefaults 各子界面的默认内容盒尺寸（与 ui.html 里 #dlg-xxx 的 width/height 一致）。
 // 没有记住的尺寸时用它，保证「窗口放大回去，子界面也恢复原来的大小」。
 var dlgDefaults = map[string][2]int{
-	"note": {440, 396},
+	"note": {440, 420},
 	"todo": {440, 470},
 	"prob": {440, 380},
 	"log":  {440, 250},
@@ -3049,6 +3103,9 @@ func openNoteDialog(id string) {
 	if el := app.gw.GetElementById("note-pin-off"); el != nil {
 		el.AddClass("on")
 	}
+	if el := app.gw.GetElementById("note-pin-proj"); el != nil {
+		el.RemoveClass("on")
+	}
 
 	if id != "" {
 		if it := app.findItem(id); it != nil {
@@ -3061,6 +3118,13 @@ func openNoteDialog(id string) {
 			}
 			if it.Pinned {
 				if el := app.gw.GetElementById("note-pin-on"); el != nil {
+					el.AddClass("on")
+				}
+				if el := app.gw.GetElementById("note-pin-off"); el != nil {
+					el.RemoveClass("on")
+				}
+			} else if it.ProjPinned {
+				if el := app.gw.GetElementById("note-pin-proj"); el != nil {
 					el.AddClass("on")
 				}
 				if el := app.gw.GetElementById("note-pin-off"); el != nil {
@@ -3237,16 +3301,24 @@ func saveNoteDialog() {
 		links = append(links, Link{Name: baseName(p), Path: p})
 	}
 
-	pinned := false
-	if el := app.gw.GetElementById("note-pin-on"); el != nil {
-		if cls, ok := el.Attr("class"); ok {
-			for _, c := range strings.Fields(cls) {
-				if c == "on" {
-					pinned = true
-				}
+	pinOn := func(id string) bool {
+		el := app.gw.GetElementById(id)
+		if el == nil {
+			return false
+		}
+		cls, ok := el.Attr("class")
+		if !ok {
+			return false
+		}
+		for _, c := range strings.Fields(cls) {
+			if c == "on" {
+				return true
 			}
 		}
+		return false
 	}
+	pinned := pinOn("note-pin-on")
+	projPinned := pinOn("note-pin-proj")
 
 	ids := resolveProjectInput("note")
 	if app.editing != "" {
@@ -3256,6 +3328,7 @@ func saveNoteDialog() {
 			it.Time = t
 			it.Links = links
 			it.Pinned = pinned
+			it.ProjPinned = projPinned
 			setItemProjects(&it, ids)
 			if oldPID == it.ProjectID {
 				app.items[oldPID][i] = it
@@ -3275,6 +3348,7 @@ func saveNoteDialog() {
 			Links:     links,
 			Time:      t,
 			Pinned:    pinned,
+			ProjPinned: projPinned,
 		}
 		setItemProjects(&it, ids)
 		app.items[it.ProjectID] = append(app.items[it.ProjectID], it)
