@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"html"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,38 +26,38 @@ var uiHTML string
 // ---------- 全局状态 ----------
 
 type appState struct {
-	data      *StoreData
-	items     map[string][]Item // 项目 ID（文件基名）→ 该项目全部记录（"" = 未指定）
-	probs     []Problem         // 问题排查（独立存储 问题排查/）
-	gw       *gohl.Window
-	filter   FilterState          // 关键词 + 日期区间
-	recentDays int                // 记录流天数窗口（默认 defaultRecentDays，"加载更早" +5）
-	editing  string               // 正在编辑的条目 ID（"" = 新增）
-	draftLinks []string // 记事对话框暂存链接
-	todoDraftLinks []string // 待办对话框暂存链接
-	noteCatID     string   // 记事对话框当前选中的分类 ID（"" = 全部分类）
-	todoCatID     string   // 待办对话框当前选中的分类 ID
-	probCatID     string   // 问题对话框当前选中的分类 ID
-	noteProjIDs []string  // 记事对话框选中的项目（可多选）
-	todoProjIDs []string  // 待办对话框选中的项目（可多选）
-	probProjIDs []string  // 问题对话框选中的项目（可多选）
-	filterProjKW string   // 顶部项目栏的项目名搜索关键词
-	draftSubs []SubTodo // 待办对话框暂存子待办
+	data           *StoreData
+	items          map[string][]Item // 项目 ID（文件基名）→ 该项目全部记录（"" = 未指定）
+	probs          []Problem         // 问题排查（独立存储 问题排查/）
+	gw             *gohl.Window
+	filter         FilterState // 关键词 + 日期区间
+	recentDays     int         // 记录流天数窗口（默认 defaultRecentDays，"加载更早" +5）
+	editing        string      // 正在编辑的条目 ID（"" = 新增）
+	draftLinks     []string    // 记事对话框暂存链接
+	todoDraftLinks []string    // 待办对话框暂存链接
+	noteCatID      string      // 记事对话框当前选中的分类 ID（"" = 全部分类）
+	todoCatID      string      // 待办对话框当前选中的分类 ID
+	probCatID      string      // 问题对话框当前选中的分类 ID
+	noteProjIDs    []string    // 记事对话框选中的项目（可多选）
+	todoProjIDs    []string    // 待办对话框选中的项目（可多选）
+	probProjIDs    []string    // 问题对话框选中的项目（可多选）
+	filterProjKW   string      // 顶部项目栏的项目名搜索关键词
+	draftSubs      []SubTodo   // 待办对话框暂存子待办
 
 	// 问题排查对话框
-	editingProb   string   // 正在编辑的问题 ID（"" = 新增）
-	probDraftLinks []string // 问题对话框（档案）暂存链接
-	probExpanded  map[string]bool // 展开中的问题卡片（默认折叠）
-	lowOpen       bool     // 非紧急待办分组是否展开（默认 false = 收纳）
+	editingProb    string          // 正在编辑的问题 ID（"" = 新增）
+	probDraftLinks []string        // 问题对话框（档案）暂存链接
+	probExpanded   map[string]bool // 展开中的问题卡片（默认折叠）
+	lowOpen        bool            // 非紧急待办分组是否展开（默认 false = 收纳）
 
 	// 纪实条目对话框
-	logProbID   string // 目标问题 ID
-	logEntryID  string // 正在编辑的纪实条目 ID（"" = 新增）
+	logProbID     string // 目标问题 ID
+	logEntryID    string // 正在编辑的纪实条目 ID（"" = 新增）
 	logDraftLinks []string
 
-	armedID  string    // 两步确认删除中的条目
-	armedEl  *gohl.Element
-	armedTmr int
+	armedID        string // 两步确认删除中的条目
+	armedEl        *gohl.Element
+	armedTmr       int
 	pendingRightID string // 右键按下待弹菜单的卡片 ID
 	toastTmr       int    // 底部提示自动消失定时器
 
@@ -65,6 +68,21 @@ type appState struct {
 	dlgDrag *dlgDragState
 	// 项目管理界面正在编辑别名的项目 ID（"" = 无）
 	editingAliasPID string
+
+	// AI 助手：模型请求在后台 goroutine 执行，结果通过 channel 回到 UI 定时器。
+	aiMode      string
+	aiMessages  []AIChatMessage
+	aiPending   []AIDraft
+	aiSearch    *AISearchResponse
+	aiRecords   map[string]SearchRecord
+	aiNotice    string
+	aiBusy      bool
+	aiEvents    chan aiEvent
+	aiPolling   bool
+	aiRequestID uint64
+	// aiCancel 取消当前在途的模型请求（"停止"按钮 / 关闭对话框 / 退出时调用）。
+	// 只在主线程读写；后台 goroutine 只调用它本身（context.CancelFunc 并发安全）。
+	aiCancel context.CancelFunc
 
 	// 窗口缩放兜底定时器的自愈状态：
 	// lastW/lastH 上次看到的客户区尺寸；watchAlive 定时器最后一次跳动的时间；
@@ -90,6 +108,12 @@ const loadMoreStepDays = 5
 var app *appState
 
 func main() {
+	// gohl 会把每次定时器回调、资源加载等调试信息写到 stderr。从终端启动时
+	// 这些行会铺满整个窗口，看起来像程序后面开了个黑框，默认丢弃；
+	// 需要排查问题时用 WORKLOG_DEBUG=1 启动即可恢复输出。
+	if os.Getenv("WORKLOG_DEBUG") == "" {
+		log.SetOutput(io.Discard)
+	}
 	setProcessDPIAware() // 高分屏下保证布局像素与物理像素一致
 	// 捕获主线程 ID（gohl init 已 LockOSThread，main 与窗口消息循环同线程）
 	mainThreadID, _, _ = syscall.SyscallN(procGetCurrentThreadID.Addr())
@@ -102,7 +126,11 @@ func main() {
 		d = &StoreData{Version: 1, FilterProjectID: FilterAll, Categories: []Category{}}
 	}
 
-	app = &appState{data: d, items: map[string][]Item{}, recentDays: defaultRecentDays, probExpanded: map[string]bool{}}
+	app = &appState{
+		data: d, items: map[string][]Item{}, recentDays: defaultRecentDays,
+		probExpanded: map[string]bool{}, aiMode: "chat", aiEvents: make(chan aiEvent, 4),
+		aiRecords: map[string]SearchRecord{},
+	}
 	// 分类与项目 = 同目录下的「分类-项目.json」文件；逐个读入记录
 	for _, pid := range d.allProjectIDs() {
 		app.items[pid] = loadProjectItems(pid)
@@ -150,6 +178,9 @@ func main() {
 	w.OnMouseUp = func(elem *gohl.Element, params *gohl.MouseParams) bool {
 		return onMouseUp(elem, params)
 	}
+	w.OnKey = func(elem *gohl.Element, params *gohl.KeyParams) bool {
+		return onAppKey(elem, params)
+	}
 
 	w.OnClick = func(elem *gohl.Element) {
 		onClick(elem)
@@ -182,15 +213,15 @@ func main() {
 			// 项目栏搜索：只重绘列表部分，输入框本身不动，焦点不丢
 			app.filterProjKW = strings.TrimSpace(app.gw.GetElementValue("filter-search"))
 			renderFilterPanel()
-	case "note-proj-input", "todo-proj-input", "prob-proj-input":
-		// 项目号：仅当用户真正输入内容时才弹出候选面板（无需再点 ▼）；清空则收起
-		kind := "note"
-		if id == "todo-proj-input" {
-			kind = "todo"
-		} else if id == "prob-proj-input" {
-			kind = "prob"
-		}
-		onProjInputChanged(kind)
+		case "note-proj-input", "todo-proj-input", "prob-proj-input":
+			// 项目号：仅当用户真正输入内容时才弹出候选面板（无需再点 ▼）；清空则收起
+			kind := "note"
+			if id == "todo-proj-input" {
+				kind = "todo"
+			} else if id == "prob-proj-input" {
+				kind = "prob"
+			}
+			onProjInputChanged(kind)
 		}
 	}
 
@@ -424,8 +455,9 @@ func syncWindowShape(hwnd uintptr) {
 	applyRoundedRegion(hwnd, cornerRadius)
 }
 
-// resizeWatchMS 兜底定时器间隔
-const resizeWatchMS = 200
+// resizeWatchMS 兜底定时器间隔：即时重绘由 OnSizeCallback 驱动，这里只负责
+// 补齐绕过事件的路径（最大化还原、外部改尺寸），200ms 太密、500ms 足够跟手。
+const resizeWatchMS = 500
 
 // watchResize 定时检查窗口尺寸：变化则重设圆角区域、全量重排、约束子界面。
 // 注意 gohl 的 SetTimer 是一次性的，回调末尾要重新注册。
@@ -518,8 +550,9 @@ func debugLayout(tag string) {
 	dlgSaveBtn := map[string]string{
 		"dlg-note": "note-save", "dlg-todo": "todo-save",
 		"dlg-prob": "prob-save", "dlg-log": "log-save", "dlg-proj": "proj-close",
+		"dlg-ai": "ai-close",
 	}
-	for _, id := range []string{"dlg-note", "dlg-todo", "dlg-prob", "dlg-log", "dlg-proj"} {
+	for _, id := range []string{"dlg-note", "dlg-todo", "dlg-prob", "dlg-log", "dlg-proj", "dlg-ai"} {
 		if !panelVisible(app.gw.GetElementById(id + "-mask")) {
 			continue
 		}
@@ -541,6 +574,31 @@ func debugLayout(tag string) {
 			}
 		}
 	}
+	// AI 对话框内部关键区块：验证输入区、输出区和设置表单均在对话框内。
+	cw, ch := getClientSize(uintptr(app.gw.GetHwnd()))
+	if dialogVisible("ai") {
+		for _, id := range []string{"ai-workspace", "ai-settings", "ai-input", "ai-send", "ai-input-hint", "ai-output", "ai-base-url", "ai-api-path", "ai-api-key", "ai-model", "ai-config-status", "ai-save-all-wrap"} {
+			el := app.gw.GetElementById(id)
+			if el == nil {
+				continue
+			}
+			l, t, r, b := el.ContentViewBox()
+			if id == "ai-settings" || id == "ai-workspace" {
+				cls, _ := el.Attr("class")
+				style, _ := el.Attr("style")
+				log("  #%s raw class=%q style=%q box=%dx%d", id, cls, style, r-l, b-t)
+			}
+			if r <= l || b <= t {
+				continue
+			}
+			_, _, _, db := app.gw.GetElementById("dlg-ai").ContentViewBox()
+			fit := "OK"
+			if l < 0 || t < 0 || r > cw || b > db+2 {
+				fit = "OVERFLOW"
+			}
+			log("  #%s box=%dx%d view=(%d,%d)-(%d,%d) -> %s", id, r-l, b-t, l, t, r, b, fit)
+		}
+	}
 	// 主正文输入框尺寸（验证默认显示行数/伸缩是否合理）
 	for _, pair := range [][2]string{
 		{"dlg-note-mask", "note-text"}, {"dlg-todo-mask", "todo-text"},
@@ -555,7 +613,6 @@ func debugLayout(tag string) {
 		}
 	}
 	// 子界面是否完整落在客户区内 + 底栏（取消/保存）是否可见
-	cw, ch := getClientSize(uintptr(app.gw.GetHwnd()))
 	for _, kind := range dlgKinds {
 		if !dialogVisible(kind) {
 			continue
@@ -1395,6 +1452,62 @@ func onClick(elem *gohl.Element) {
 		hideAllPanels()
 		openTodoDialog("")
 
+	case "open-ai":
+		openAIDialog()
+
+	case "ai-close":
+		// 关闭对话框时中断在途请求，避免后台一直占着连接
+		stopAISend()
+		hideDialog("dlg-ai-mask")
+
+	case "ai-tab":
+		if app.aiBusy {
+			showToast("正在处理，可点「停止」中断后再切换")
+			return
+		}
+		if mode, ok := attrOrParent(elem, "data-mode"); ok {
+			app.aiMode = mode
+			app.aiNotice = ""
+			renderAIDialog()
+		}
+
+	case "ai-send":
+		startAISend()
+
+	case "ai-stop":
+		stopAISend()
+
+	case "ai-settings-save":
+		saveAISettings()
+
+	case "ai-settings-test":
+		startAITest()
+
+	case "ai-clear-key":
+		clearAIAPIKey()
+
+	case "ai-save-item":
+		if raw, ok := attrOrParent(elem, "data-index"); ok {
+			if index, err := strconv.Atoi(raw); err == nil {
+				saveAIItem(index)
+			}
+		}
+
+	case "ai-save-all":
+		saveAllAIItems()
+
+	case "ai-edit-item":
+		if raw, ok := attrOrParent(elem, "data-index"); ok {
+			if index, err := strconv.Atoi(raw); err == nil {
+				editAIItem(index)
+			}
+		}
+
+	case "ai-open-record":
+		if id, ok := attrOrParent(elem, "data-id"); ok {
+			openAISearchRecord(id)
+		}
+
 	case "card-edit":
 		// 点击卡片进入编辑（记事/待办均可改内容、时间、项目）
 		if id, ok := attrOrParent(elem, "data-id"); ok {
@@ -1499,9 +1612,9 @@ func onClick(elem *gohl.Element) {
 	case "log-save":
 		saveLogDialog()
 
-		case "load-more":
-			app.recentDays += loadMoreStepDays
-			renderList()
+	case "load-more":
+		app.recentDays += loadMoreStepDays
+		renderList()
 
 	case "note-cancel", "todo-cancel", "proj-close":
 		hideAllPanels()
@@ -2619,7 +2732,7 @@ func showToast(msg string) {
 // ---------- 对话框通用 ----------
 
 // dlgKinds 五个子界面的 kind：本体 id = "dlg-"+kind，遮罩 id = "dlg-"+kind+"-mask"
-var dlgKinds = []string{"note", "todo", "prob", "log", "proj"}
+var dlgKinds = []string{"note", "todo", "prob", "log", "proj", "ai"}
 
 func showDialog(id string) {
 	el := app.gw.GetElementById(id)
@@ -2922,6 +3035,7 @@ var dlgLimits = map[string][4]int{
 	"prob": {330, 250, 760, 860},
 	"log":  {330, 190, 760, 760},
 	"proj": {330, 220, 800, 900},
+	"ai":   {360, 320, 900, 940},
 }
 
 // dlgDefaults 各子界面的默认内容盒尺寸（与 ui.html 里 #dlg-xxx 的 width/height 一致）。
@@ -2932,6 +3046,7 @@ var dlgDefaults = map[string][2]int{
 	"prob": {440, 380},
 	"log":  {440, 250},
 	"proj": {440, 400},
+	"ai":   {490, 620},
 }
 
 // dlgDragMS 拖拉跟随循环的定时器间隔
@@ -3342,12 +3457,12 @@ func saveNoteDialog() {
 		}
 	} else {
 		it := Item{
-			ID:        newID(),
-			Type:      TypeNote,
-			Text:      text,
-			Links:     links,
-			Time:      t,
-			Pinned:    pinned,
+			ID:         newID(),
+			Type:       TypeNote,
+			Text:       text,
+			Links:      links,
+			Time:       t,
+			Pinned:     pinned,
 			ProjPinned: projPinned,
 		}
 		setItemProjects(&it, ids)
@@ -3508,16 +3623,16 @@ func saveTodoDialog() {
 		}
 	} else {
 		it := Item{
-			ID:        newID(),
-			Type:      TypeTodo,
-			Text:      text,
-			Time:      t,
-			Urgent:    urgent,
-			Low:       low,
-			DueDate:   due,
-			DueTime:   dueTime,
-			SubTodos:  app.draftSubs,
-			Links:     links,
+			ID:       newID(),
+			Type:     TypeTodo,
+			Text:     text,
+			Time:     t,
+			Urgent:   urgent,
+			Low:      low,
+			DueDate:  due,
+			DueTime:  dueTime,
+			SubTodos: app.draftSubs,
+			Links:    links,
 		}
 		setItemProjects(&it, ids)
 		app.items[it.ProjectID] = append(app.items[it.ProjectID], it)
@@ -3904,6 +4019,42 @@ func uiTestHook() {
 		}
 	case "prob":
 		openProbDialog("")
+	case "ai":
+		openAIDialog()
+		debugLayout("ai-open")
+	case "aisettings":
+		app.aiMode = "settings"
+		openAIDialog()
+		debugLayout("ai-settings")
+	case "aicreate":
+		app.aiMode = "create"
+		app.aiPending = []AIDraft{{
+			Type: TypeTodo, Text: "周五前完成 124A 充电异常复测报告", Priority: "urgent",
+			Date: time.Now().Format("2006-01-02"), Time: time.Now().Format("15:04:05"),
+			DueDate: time.Now().AddDate(0, 0, 3).Format("2006-01-02"), DueTime: "17:00:00",
+			ProjectIDs: []string{"研发-124"}, SubTodos: []string{"整理复测数据", "输出结论"},
+		}}
+		openAIDialog()
+		debugLayout("ai-create")
+	case "aisearch":
+		app.aiMode = "search"
+		app.aiRecords = map[string]SearchRecord{}
+		for _, rec := range buildSearchRecords() {
+			app.aiRecords[rec.ID] = rec
+		}
+		ids := []string{}
+		for id := range app.aiRecords {
+			ids = append(ids, id)
+			if len(ids) == 2 {
+				break
+			}
+		}
+		app.aiSearch = &AISearchResponse{
+			Result: AISearchResult{Answer: "这是界面验收用的搜索示例。实际结果由配置的模型根据本地记录生成。", RecordIDs: ids},
+			Total:  len(app.aiRecords), SentCount: len(app.aiRecords),
+		}
+		openAIDialog()
+		debugLayout("ai-search")
 	case "problist":
 		// 搜索定位到问题卡片并展开，便于截图验收
 		app.filter.Keyword = "闪烁"

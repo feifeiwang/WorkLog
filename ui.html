@@ -503,6 +503,84 @@ div, input, textarea { box-sizing: border-box; }
 .proj-add-input { width: 1*; height: 21px; border: 1px solid #cfded5; border-radius: 7px; background: #f7faf8; padding: 0 7px; font-size: 8.5pt; }
 .proj-empty { padding: 16px 0; text-align: center; color: #9ab5a8; font-size: 8.5pt; }
 
+/* ============ AI assistant ============ */
+#dlg-ai { width: 490px; height: 620px; }
+.ai-tabs { flow: horizontal; width: 100%; height: 27px; margin: 2px 0 6px 0; }
+.ai-tab {
+  flow: horizontal; width: 1*; height: 25px; margin-right: 4px;
+  background: #f0f5f2; color: #5a7a6c; border: 1px solid #cfded5; border-radius: 12px;
+  font-size: 8pt; text-align: center; vertical-align: middle; overflow: hidden; white-space: nowrap;
+}
+.ai-tab:last-child { margin-right: 0; }
+.ai-tab:hover { background: #e2efe8; }
+.ai-tab.on { background: #2fb98d; border-color: #2fb98d; color: #ffffff; font-weight: bold; }
+.ai-workspace, .ai-settings { flow: vertical; width: 1*; height: 1*; }
+.ai-compose { flow: horizontal; width: 100%; height: 82px; }
+#ai-input {
+  width: 1*; height: 78px; border: 1px solid #cfded5; border-radius: 9px;
+  background: #f7faf8; padding: 6px 8px; font-size: 9pt; color: #2c3e50;
+}
+#ai-input:focus { border-color: #2fb98d; background: #ffffff; }
+#ai-send {
+  width: 58px; height: 78px; margin-left: 7px; background: #2fb98d; color: #ffffff;
+  border: none; border-radius: 9px; font-size: 9pt; font-weight: bold;
+  text-align: center; vertical-align: middle;
+}
+#ai-send:hover { background: #27a67d; }
+#ai-send:disabled { background: #9ab5a8; color: #eef4f0; }
+/* 等待模型回包时出现，点一下立即中断（不必等到超时） */
+#ai-stop {
+  width: 46px; height: 78px; margin-left: 7px; background: #e06666; color: #ffffff;
+  border: none; border-radius: 9px; font-size: 9pt; font-weight: bold;
+  text-align: center; vertical-align: middle; display: none;
+}
+#ai-stop:hover { background: #cf5454; }
+.ai-input-hint { height: 32px; font-size: 7.5pt; line-height: 11px; color: #698577; padding-top: 2px; overflow: hidden; white-space: nowrap; }
+#ai-output {
+  flow: vertical; width: 1*; height: 1*; min-height: 80px; overflow: auto; overflow-x: hidden;
+  border: 1px solid #e3ede7; border-radius: 9px; background: #fbfdfc; padding: 7px;
+}
+.ai-empty { padding: 24px 8px; text-align: center; color: #9ab5a8; font-size: 8.5pt; }
+.ai-notice {
+  padding: 6px 8px; margin-bottom: 6px; background: #fff8df; color: #8a6d1d;
+  border: 1px solid #efe1a8; border-radius: 7px; font-size: 8pt;
+}
+.ai-status { padding: 8px; color: #2fb98d; font-size: 8.5pt; text-align: center; }
+.ai-msg { flow: vertical; width: 100%; margin-bottom: 7px; }
+.ai-msg-label { height: 17px; font-size: 7.5pt; color: #9ab5a8; vertical-align: middle; }
+.ai-msg-text {
+  padding: 6px 8px; background: #eef6f2; border: 1px solid #dcebe3; border-radius: 8px;
+  font-size: 8.5pt; color: #2c3e50;
+}
+.ai-msg.user .ai-msg-text { background: #e8f1fb; border-color: #d5e2f2; }
+.ai-answer {
+  padding: 8px 9px; margin-bottom: 6px; background: #f2fbf7; border: 1px solid #cfe6dc;
+  border-radius: 8px; font-size: 9pt; color: #2c3e50;
+}
+.ai-search-meta, .ai-source-title { font-size: 7.5pt; color: #9ab5a8; margin: 4px 2px; }
+.ai-source-title { font-weight: bold; color: #5a7a6c; margin-top: 8px; }
+.ai-source {
+  flow: vertical; padding: 6px 7px; margin-bottom: 5px; background: #ffffff;
+  border: 1px solid #e3ede7; border-radius: 8px;
+}
+.ai-source:hover { background: #f2f9f5; border-color: #b9d9cb; }
+.ai-source-head, .ai-draft-head { flow: horizontal; height: 19px; vertical-align: middle; }
+.ai-source-meta, .ai-draft-meta { width: 1*; font-size: 7.5pt; color: #8aa396; text-align: right; vertical-align: middle; overflow: hidden; white-space: nowrap; }
+.ai-source-text { font-size: 8.5pt; color: #2c3e50; margin-top: 3px; }
+.ai-draft {
+  flow: vertical; padding: 7px 8px; margin-bottom: 7px; background: #ffffff;
+  border: 1px solid #cfe6dc; border-radius: 9px;
+}
+.ai-draft-text { font-size: 9pt; color: #2c3e50; margin-top: 4px; }
+.ai-draft-subs { font-size: 8pt; color: #5a7a6c; margin-top: 4px; }
+.ai-draft-acts { flow: horizontal; height: 25px; margin-top: 5px; }
+.ai-settings-tip {
+  padding: 7px 8px; margin-bottom: 7px; background: #eef6f2; color: #5a7a6c;
+  border-radius: 7px; font-size: 8pt;
+}
+.ai-settings-actions { flow: horizontal; height: 28px; margin-top: 7px; }
+#ai-config-status { height: 34px; font-size: 7.5pt; color: #8aa396; margin-top: 4px; }
+
 [data-act] { behavior: button; cursor: pointer; }
 </style>
 </head>
@@ -511,7 +589,7 @@ div, input, textarea { box-sizing: border-box; }
 <div id="app">
   <!-- topbar -->
   <div id="topbar" -gohl-drag>
-    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v3.7</span></div>
+    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v4.0</span></div>
     <div id="filter-btn" data-act="filter-toggle">
       <span class="label" id="filter-label">全部项目</span><span class="arrow">▼</span>
     </div>
@@ -563,6 +641,7 @@ div, input, textarea { box-sizing: border-box; }
     <div id="btn-topmost" data-act="toggle-topmost">置顶</div>
     <div class="btn-main" data-act="add-note">记事</div>
     <div class="btn-main btn-todo" data-act="add-todo">待办</div>
+    <div class="btn-main secondary" data-act="open-ai" style="width:4.8em;">AI助手</div>
     <div class="btn-main btn-prob" data-act="add-prob" style="width:5.5em;">问题排查</div>
     <div class="btn-sm btn-proj" data-act="manage-proj" style="width:4em;margin-left:0;">项目</div>
     <div id="count-tip"></div>
@@ -788,6 +867,71 @@ div, input, textarea { box-sizing: border-box; }
       <div class="btn-sm primary" data-act="log-save" style="width:66px;">保存</div>
     </div>
     <div class="dlg-grip" data-grip="log"></div>
+  </div>
+</div>
+
+<!-- AI assistant dialog -->
+<div id="dlg-ai-mask" class="mask">
+  <div id="dlg-ai" class="dlg">
+    <div class="dlg-title" data-move="ai">AI 助手</div>
+    <div class="dlg-body">
+      <div class="ai-tabs">
+        <div id="ai-tab-chat" class="ai-tab on" data-act="ai-tab" data-mode="chat">自由对话</div>
+        <div id="ai-tab-create" class="ai-tab" data-act="ai-tab" data-mode="create">生成记事/待办</div>
+        <div id="ai-tab-search" class="ai-tab" data-act="ai-tab" data-mode="search">搜索记录</div>
+        <div id="ai-tab-settings" class="ai-tab" data-act="ai-tab" data-mode="settings">设置</div>
+      </div>
+
+      <div id="ai-workspace" class="ai-workspace">
+        <div class="ai-compose">
+          <textarea id="ai-input" placeholder="请输入问题..."></textarea>
+          <div id="ai-stop" data-act="ai-stop">停止</div>
+          <div id="ai-send" data-act="ai-send">发送</div>
+        </div>
+        <div id="ai-input-hint" class="ai-input-hint"></div>
+        <div id="ai-output"></div>
+      </div>
+
+      <div id="ai-settings" class="ai-settings" style="display:none;">
+        <div class="ai-settings-tip">配置兼容 OpenAI 的 Chat Completions 接口，域名、路径和模型名称均可修改。API 密钥使用 Windows 当前用户加密保存，不会写入源码或普通配置文件。HTTP 地址不会加密传输，请仅在可信内网中使用。</div>
+        <div class="dlg-row">
+          <div class="dlg-label">API 域名</div>
+          <input id="ai-base-url" type="text" class="dlg-input" placeholder="http://host:port/v1"></input>
+        </div>
+        <div class="dlg-row">
+          <div class="dlg-label">API 路径</div>
+          <input id="ai-api-path" type="text" class="dlg-input" placeholder="/chat/completions"></input>
+        </div>
+        <div class="dlg-row">
+          <div class="dlg-label">API 密钥</div>
+          <input id="ai-api-key" type="password" class="dlg-input" placeholder="本地服务无需认证时可留空"></input>
+        </div>
+        <div class="dlg-row">
+          <div class="dlg-label">模型名称</div>
+          <input id="ai-model" type="text" class="dlg-input" placeholder="qwen3.5-9b"></input>
+        </div>
+        <div class="dlg-row">
+          <div class="dlg-label">上下文长度</div>
+          <input id="ai-context-tokens" type="text" class="dlg-input" placeholder="1792"></input>
+        </div>
+        <div class="ai-settings-tip" style="margin:2px 0 4px 0;">单位 tokens，请填与 LM Studio 里模型的 Context Length 一致（gemma-4-e2b 默认 1792）。搜索时超出这个长度的记录不会发给模型，只在本地展示。</div>
+        <div class="ai-settings-actions">
+          <div style="width:1*;"></div>
+          <div class="btn-sm danger" data-act="ai-clear-key">清除密钥</div>
+          <div class="btn-sm" data-act="ai-settings-test">测试连接</div>
+          <div class="btn-sm primary" data-act="ai-settings-save">保存配置</div>
+        </div>
+        <div id="ai-config-status"></div>
+        <div class="ai-settings-tip" style="margin-top:8px;">生成、搜索和自由对话会把当前项目列表发送给上述模型，用于识别语音项目号；搜索还会发送选中的本地记录。请只配置你信任的内网或模型服务。</div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <div id="ai-save-all-wrap" style="width:1*;">
+        <div class="btn-sm primary" data-act="ai-save-all">保存全部</div>
+      </div>
+      <div class="btn-sm" data-act="ai-close" style="width:66px;">关闭</div>
+    </div>
+    <div class="dlg-grip" data-grip="ai"></div>
   </div>
 </div>
 

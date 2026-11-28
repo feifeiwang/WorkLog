@@ -51,21 +51,21 @@ type SubTodo struct {
 
 // Item 一条记录（记事或待办）
 type Item struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"` // "note" 记事 | "todo" 待办
-	Text      string    `json:"text"`
-	Links     []Link    `json:"links,omitempty"`
-	ProjectID string    `json:"projectId"`            // 主项目 = 文件基名「分类-项目」，"" = 未指定
-	ProjectIDs []string `json:"projectIds,omitempty"` // 多项目标记（为空时按 projectId 单项目）
-	Time      time.Time `json:"time"`      // 创建时间（默认当前，可编辑）
+	ID         string    `json:"id"`
+	Type       string    `json:"type"` // "note" 记事 | "todo" 待办
+	Text       string    `json:"text"`
+	Links      []Link    `json:"links,omitempty"`
+	ProjectID  string    `json:"projectId"`            // 主项目 = 文件基名「分类-项目」，"" = 未指定
+	ProjectIDs []string  `json:"projectIds,omitempty"` // 多项目标记（为空时按 projectId 单项目）
+	Time       time.Time `json:"time"`                 // 创建时间（默认当前，可编辑）
 
 	// 记事专用
-	Pinned bool `json:"pinned,omitempty"` // 置顶记事，显示在列表最上面
+	Pinned     bool `json:"pinned,omitempty"`     // 置顶记事，显示在列表最上面
 	ProjPinned bool `json:"projPinned,omitempty"` // 仅项目内置顶：筛到所属项目时才置顶，主界面与普通记事一样
 
 	// 待办专用：三档优先级——紧急（Urgent）/ 普通（两者皆 false）/ 非紧急（Low）
 	Urgent   bool      `json:"urgent,omitempty"`
-	Low      bool      `json:"low,omitempty"` // 非紧急：排在普通待办之后，列表默认收纳
+	Low      bool      `json:"low,omitempty"`     // 非紧急：排在普通待办之后，列表默认收纳
 	DueDate  string    `json:"dueDate,omitempty"` // 完成日期 YYYY-MM-DD
 	DueTime  string    `json:"dueTime,omitempty"` // 完成时刻 HH:MM（默认 17:00）
 	Done     bool      `json:"done,omitempty"`
@@ -95,11 +95,11 @@ type ProblemEntry struct {
 
 // Problem 问题排查记录（独立存储：问题排查/分类-项目-问题名称.json）
 type Problem struct {
-	ID           string         `json:"id"`           // = 文件基名「分类-项目-问题名称」
-	Name         string         `json:"name"`         // 问题名称
-	ProjectID    string         `json:"projectId"`    // 主项目 = 项目文件基名「分类-项目」，"" = 未指定
+	ID           string         `json:"id"`                   // = 文件基名「分类-项目-问题名称」
+	Name         string         `json:"name"`                 // 问题名称
+	ProjectID    string         `json:"projectId"`            // 主项目 = 项目文件基名「分类-项目」，"" = 未指定
 	ProjectIDs   []string       `json:"projectIds,omitempty"` // 多项目标记（为空时按 projectId）
-	Time         time.Time      `json:"time"`         // 发生/记录时间（默认当前，可编辑）
+	Time         time.Time      `json:"time"`                 // 发生/记录时间（默认当前，可编辑）
 	Resolved     bool           `json:"resolved,omitempty"`
 	ResolvedTime *time.Time     `json:"resolvedTime,omitempty"`
 	ProfileText  string         `json:"profileText,omitempty"`  // 档案（问题描述/资料）
@@ -107,16 +107,27 @@ type Problem struct {
 	Log          []ProblemEntry `json:"log,omitempty"`          // 纪实（处理过程，按时间追加）
 }
 
-// StoreData 主配置（exe 同目录 工作记录.json）：只剩界面设置。
+// AISettings 大模型连接配置。API 密钥单独加密保存，不写入此结构。
+type AISettings struct {
+	BaseURL string `json:"baseUrl"`
+	APIPath string `json:"apiPath"`
+	Model   string `json:"model"`
+	// ContextTokens 模型上下文长度（tokens）。搜索/对话组装上下文时按它限制下发量，
+	// 超过就不发给模型（塞不进去，发了也只会被截断）。0 表示用默认值。
+	ContextTokens int `json:"contextTokens,omitempty"`
+}
+
+// StoreData 主配置（exe 同目录 工作记录.json）：界面设置与 AI 连接配置。
 // Categories 是扫描目录得到的运行时注册表，不落盘。
 type StoreData struct {
-	Version         int        `json:"version"`
-	Topmost         bool       `json:"topmost"`         // 窗口置顶开关（持久化）
-	FilterProjectID string     `json:"filterProjectId"` // "all" / 项目 ID / "cat:分类名"
+	Version         int                 `json:"version"`
+	Topmost         bool                `json:"topmost"`                  // 窗口置顶开关（持久化）
+	FilterProjectID string              `json:"filterProjectId"`          // "all" / 项目 ID / "cat:分类名"
 	ProjectAliases  map[string][]string `json:"projectAliases,omitempty"` // 项目别名（项目ID -> 别名列表）
 	DlgSizes        map[string][2]int   `json:"dlgSizes,omitempty"`       // 子界面记住的宽高（"note"->[w,h]）
 	DlgPositions    map[string][2]int   `json:"dlgPositions,omitempty"`   // 子界面记住的位置（"note"->[left,top]）
-	Categories      []Category `json:"-"`
+	AI              AISettings          `json:"ai,omitempty"`             // 大模型连接配置（不含密钥）
+	Categories      []Category          `json:"-"`
 }
 
 // ProjectStore 单个项目的记录文件内容（明文 JSON）
@@ -438,13 +449,14 @@ func loadData() (*StoreData, error) {
 	d := &StoreData{
 		Version:         1,
 		FilterProjectID: FilterAll,
+		AI:              defaultAISettings(),
 	}
 	raw, err := os.ReadFile(masterPath())
 	if err == nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, d); err != nil {
 			// 文件损坏：备份后重建，绝不丢原始数据
 			_ = os.Rename(masterPath(), masterPath()+".bak")
-			d = &StoreData{Version: 1, FilterProjectID: FilterAll}
+			d = &StoreData{Version: 1, FilterProjectID: FilterAll, AI: defaultAISettings()}
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return d, err
@@ -452,6 +464,7 @@ func loadData() (*StoreData, error) {
 	if d.FilterProjectID == "" {
 		d.FilterProjectID = FilterAll
 	}
+	d.AI = normalizeAISettings(d.AI)
 	if d.ProjectAliases == nil {
 		d.ProjectAliases = map[string][]string{}
 	}
@@ -998,8 +1011,8 @@ func dateInRange(t time.Time, f FilterState) bool {
 
 // ListRow 列表一行：普通记录或问题排查（二选一）
 type ListRow struct {
-	Item *Item
-	Prob *Problem
+	Item   *Item
+	Prob   *Problem
 	PinTop bool // 置顶在当前视图是否生效（全局置顶 / 命中筛选的项目置顶），visibleRows 计算
 }
 

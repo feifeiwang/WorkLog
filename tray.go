@@ -21,6 +21,8 @@ var trayIco []byte
 //  1. 托盘需要一个能接收回调消息的窗口。这里创建一个隐藏的消息窗口，
 //     与主窗口同属一个线程 —— gohl 的 Run() 消息循环会统一派发，
 //     因此托盘事件全部在主线程执行，操作 UI 无需跨线程同步。
+//     后台 AI 请求完成时也借这个窗口把结果送回主线程（wmAIResult），
+//     省掉按毫秒轮询 channel 的定时器。
 //  2. 最小化 = 隐藏主窗口（本程序是无边框 POPUP 窗口，本就不在任务栏显示），
 //     托盘图标常驻，双击/菜单均可恢复。
 //  3. 右键菜单：打开主界面 / 快速添加记事 / 快速添加待办 / 退出。
@@ -40,6 +42,7 @@ var (
 	procRegisterClassEx       = user32sys.NewProc("RegisterClassExW")
 	procCreateWindowEx        = user32sys.NewProc("CreateWindowExW")
 	procDefWindowProc         = user32sys.NewProc("DefWindowProcW")
+	procPostMessage           = user32sys.NewProc("PostMessageW")
 	procGetModuleHandle       = kernel32sys.NewProc("GetModuleHandleW")
 	procGetCurrentThreadID    = kernel32sys.NewProc("GetCurrentThreadId")
 
@@ -49,6 +52,7 @@ var (
 
 const (
 	wmTrayCallback = 0x8001 // WM_APP + 1，避免与系统 WM_USER 消息冲突
+	wmAIResult     = 0x8002 // WM_APP + 2，后台 AI 请求完成后唤醒主线程取结果
 
 	nimAdd    = 0x0
 	nimDelete = 0x2
@@ -136,7 +140,7 @@ func trayLog(format string, args ...interface{}) {
 	fmt.Fprintf(f, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
 }
 
-// trayWndProc 隐藏消息窗口的过程：只关心托盘回调消息，其余交 DefWindowProc
+// trayWndProc 隐藏消息窗口的过程：处理托盘回调与 AI 结果唤醒，其余交 DefWindowProc
 func trayWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 	switch msg {
 	case wmTrayCallback:
@@ -146,6 +150,10 @@ func trayWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		case wmRButtonUp:
 			showTrayMenu(hwnd)
 		}
+		return 0
+	case wmAIResult:
+		// 后台请求完成：在主线程立即取走结果，不需要定时器轮询
+		drainAIEvents()
 		return 0
 	}
 	r, _, _ := syscall.SyscallN(procDefWindowProc.Addr(), hwnd, uintptr(msg), wparam, lparam)
@@ -243,6 +251,8 @@ func restoreMainWindow() {
 
 // exitApp 退出：先摘托盘图标再销毁窗口（否则进程退出前图标会残留成"幽灵图标"）
 func exitApp() {
+	// 先中断在途的模型请求，避免后台 goroutine 拖着连接影响退出
+	stopAISend()
 	removeTrayIcon()
 	app.gw.Close()
 }

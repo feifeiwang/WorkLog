@@ -182,6 +182,7 @@ type U struct {
 
 type ElementHandler func(elem *Element)
 type MouseHandler func(elem *Element, params *MouseParams) bool
+type KeyHandler func(elem *Element, params *KeyParams) bool
 
 type Window struct {
 	hwnd          uint32
@@ -199,6 +200,7 @@ type Window struct {
 
 	OnMouseDown              MouseHandler
 	OnMouseUp                MouseHandler
+	OnKey                    KeyHandler
 	OnClick                  ElementHandler
 	OnEditValueChanging      ElementHandler
 	OnEditValueChanged       ElementHandler
@@ -635,6 +637,12 @@ func (w *Window) setupDefaultEventHandler() {
 				if w.OnMouseUp != nil {
 					return w.OnMouseUp(target, params)
 				}
+			}
+			return false
+		},
+		OnKey: func(he HELEMENT, params *KeyParams) bool {
+			if w.OnKey != nil {
+				return w.OnKey(NewElementFromHandle(params.Target), params)
 			}
 			return false
 		},
