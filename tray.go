@@ -253,6 +253,7 @@ func restoreMainWindow() {
 func exitApp() {
 	// 先中断在途的模型请求，避免后台 goroutine 拖着连接影响退出
 	stopAISend()
+	rememberWindowSize()
 	removeTrayIcon()
 	app.gw.Close()
 }

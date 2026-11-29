@@ -19,6 +19,7 @@ var (
 	kernel32sys = syscall.NewLazyDLL("kernel32.dll")
 
 	procSetWindowPos       = user32sys.NewProc("SetWindowPos")
+	procGetSystemMetrics   = user32sys.NewProc("GetSystemMetrics")
 	procInvalidateRect     = user32sys.NewProc("InvalidateRect")
 	procUpdateWindow       = user32sys.NewProc("UpdateWindow")
 	procGetClientRect      = user32sys.NewProc("GetClientRect")
@@ -34,24 +35,24 @@ var (
 	procMessageBox         = user32sys.NewProc("MessageBoxW")
 	procCoTaskMemFree      = ole32sys.NewProc("CoTaskMemFree")
 	// procGetCursorPos 在 tray.go 已声明（同包共用），这里只补 GetAsyncKeyState
-	procGetAsyncKeyState   = user32sys.NewProc("GetAsyncKeyState")
+	procGetAsyncKeyState = user32sys.NewProc("GetAsyncKeyState")
 )
 
 const (
-	hwndTopmost    = ^uintptr(0)    // (HWND)-1
-	hwndNoTopmost  = ^uintptr(1)    // (HWND)-2
-	swpNoMoveSize  = 0x0002 | 0x0001 // SWP_NOSIZE | SWP_NOMOVE
-	swpNoMoveNoZ   = 0x0002 | 0x0004 // SWP_NOMOVE | SWP_NOZORDER
-	swShowNormal   = 1
-	mbYesNo        = 0x00000004
-	mbIconQuestion = 0x00000020
-	mbIconWarning  = 0x00000030
-	idYes          = 6
-	ofnPathMustExist = 0x00000800
-	ofnFileMustExist = 0x00001000
-	ofnExplorer      = 0x00080000 // Vista/Win7 资源管理器风格对话框
+	hwndTopmost         = ^uintptr(0)     // (HWND)-1
+	hwndNoTopmost       = ^uintptr(1)     // (HWND)-2
+	swpNoMoveSize       = 0x0002 | 0x0001 // SWP_NOSIZE | SWP_NOMOVE
+	swpNoMoveNoZ        = 0x0002 | 0x0004 // SWP_NOMOVE | SWP_NOZORDER
+	swShowNormal        = 1
+	mbYesNo             = 0x00000004
+	mbIconQuestion      = 0x00000020
+	mbIconWarning       = 0x00000030
+	idYes               = 6
+	ofnPathMustExist    = 0x00000800
+	ofnFileMustExist    = 0x00001000
+	ofnExplorer         = 0x00080000 // Vista/Win7 资源管理器风格对话框
 	bifReturnOnlyFsDirs = 0x00000001
-	bifNewDialogStyle    = 0x00000050
+	bifNewDialogStyle   = 0x00000050
 )
 
 // setProcessDPIAware 声明系统 DPI 感知，避免高分屏（125%/150%）下窗口被
@@ -73,8 +74,15 @@ func isLButtonDown() bool {
 	return v&0x8000 != 0
 }
 
+// getSystemMetrics 读取屏幕或系统度量；本项目用 0/1 获取主屏幕宽高。
+func getSystemMetrics(index int) int {
+	r, _, _ := procGetSystemMetrics.Call(uintptr(index))
+	return int(r)
+}
+
 // getClientSize 取客户区宽高
-func getClientSize(hwnd uintptr) (int, int) {	var r struct{ Left, Top, Right, Bottom int32 }
+func getClientSize(hwnd uintptr) (int, int) {
+	var r struct{ Left, Top, Right, Bottom int32 }
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
 	return int(r.Right - r.Left), int(r.Bottom - r.Top)
 }
@@ -95,7 +103,8 @@ func applyRoundedRegion(hwnd uintptr, radius int) {
 }
 
 // setTopmost 切换窗口置顶
-func setTopmost(hwnd uintptr, on bool) {	var after uintptr = hwndNoTopmost
+func setTopmost(hwnd uintptr, on bool) {
+	var after uintptr = hwndNoTopmost
 	if on {
 		after = hwndTopmost
 	}

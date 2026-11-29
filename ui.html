@@ -536,6 +536,26 @@ div, input, textarea { box-sizing: border-box; }
 }
 #ai-stop:hover { background: #cf5454; }
 .ai-input-hint { height: 32px; font-size: 7.5pt; line-height: 11px; color: #698577; padding-top: 2px; overflow: hidden; white-space: nowrap; }
+.ai-attachments { flow: vertical; width: 100%; height: 50px; margin: 1px 0 5px 0; }
+.ai-attachment-buttons { flow: horizontal; width: 100%; height: 23px; vertical-align: middle; }
+.ai-attachment-buttons .btn-sm { width: 58px; height: 21px; margin-right: 5px; font-size: 7.5pt; }
+.ai-attachment-tip { width: 1*; font-size: 7pt; color: #8aa396; vertical-align: middle; overflow: hidden; white-space: nowrap; }
+.ai-attachment-list {
+  flow: vertical; width: 100%; height: 25px; overflow: auto; overflow-x: hidden;
+  border: 1px solid #e3ede7; border-radius: 6px; background: #fbfdfc; padding: 1px 3px;
+}
+.ai-attachment-list .links-empty { padding: 4px 2px; font-size: 7pt; }
+.ai-attachment-list .link-edit-row { height: 20px; }
+.ai-msg-attachments { margin-top: 4px; font-size: 7.5pt; color: #698577; }
+.ai-draft-links { margin-top: 4px; font-size: 7.5pt; color: #698577; }
+.ai-summary-panel { flow: vertical; width: 100%; height: 58px; margin: 1px 0 6px 0; }
+#ai-summary-buttons { flow: horizontal; width: 100%; height: 25px; vertical-align: middle; }
+#ai-summary-day, #ai-summary-week, #ai-summary-month { width: 82px; height: 23px; margin-right: 6px; font-size: 8pt; }
+#ai-summary-stop { width: 58px; background: #d95f59; color: #ffffff; border-color: #d95f59; }
+.ai-summary-tip { width: 100%; height: 24px; font-size: 7.5pt; line-height: 11px; color: #698577; padding-top: 4px; overflow: hidden; }
+.ai-summary-head { padding: 5px 2px 7px 2px; font-size: 9pt; font-weight: bold; color: #2c3e50; }
+.ai-summary-actions { flow: horizontal; width: 100%; height: 28px; margin-top: 7px; }
+.ai-summary-actions .btn-sm { width: 92px; height: 24px; }
 #ai-output {
   flow: vertical; width: 1*; height: 1*; min-height: 80px; overflow: auto; overflow-x: hidden;
   border: 1px solid #e3ede7; border-radius: 9px; background: #fbfdfc; padding: 7px;
@@ -589,7 +609,7 @@ div, input, textarea { box-sizing: border-box; }
 <div id="app">
   <!-- topbar -->
   <div id="topbar" -gohl-drag>
-    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v4.0</span></div>
+    <div id="app-title"><span class="app-name">工作记录</span><span class="app-ver">v4.2</span></div>
     <div id="filter-btn" data-act="filter-toggle">
       <span class="label" id="filter-label">全部项目</span><span class="arrow">▼</span>
     </div>
@@ -879,16 +899,34 @@ div, input, textarea { box-sizing: border-box; }
         <div id="ai-tab-chat" class="ai-tab on" data-act="ai-tab" data-mode="chat">自由对话</div>
         <div id="ai-tab-create" class="ai-tab" data-act="ai-tab" data-mode="create">生成记事/待办</div>
         <div id="ai-tab-search" class="ai-tab" data-act="ai-tab" data-mode="search">搜索记录</div>
+        <div id="ai-tab-summary" class="ai-tab" data-act="ai-tab" data-mode="summary">周期总结</div>
         <div id="ai-tab-settings" class="ai-tab" data-act="ai-tab" data-mode="settings">设置</div>
       </div>
 
       <div id="ai-workspace" class="ai-workspace">
-        <div class="ai-compose">
+        <div id="ai-compose" class="ai-compose">
           <textarea id="ai-input" placeholder="请输入问题..."></textarea>
           <div id="ai-stop" data-act="ai-stop">停止</div>
           <div id="ai-send" data-act="ai-send">发送</div>
         </div>
         <div id="ai-input-hint" class="ai-input-hint"></div>
+        <div id="ai-attachments" class="ai-attachments">
+          <div class="ai-attachment-buttons">
+            <div id="ai-pick-file" class="btn-sm" data-act="pick-file">选文件</div>
+            <div id="ai-pick-folder" class="btn-sm" data-act="pick-folder">选文件夹</div>
+            <div class="ai-attachment-tip">文本文件发正文；文件夹只发目录内文件名；二进制文件发名称和大小</div>
+          </div>
+          <div id="ai-attachment-list" class="ai-attachment-list"></div>
+        </div>
+        <div id="ai-summary-panel" class="ai-summary-panel">
+          <div id="ai-summary-buttons" class="ai-summary-buttons">
+            <div id="ai-summary-day" class="btn-sm primary" data-act="ai-summary" data-period="day">今日总结</div>
+            <div id="ai-summary-week" class="btn-sm" data-act="ai-summary" data-period="week">本周总结</div>
+            <div id="ai-summary-month" class="btn-sm" data-act="ai-summary" data-period="month">本月总结</div>
+            <div id="ai-summary-stop" class="btn-sm ai-stop" style="display:none;" data-act="ai-stop">停止</div>
+          </div>
+          <div class="ai-summary-tip">自动读取今天 / 本周一至今天 / 本月 1 号至今天的记事、待办和问题排查记录；总结可另存为记事。</div>
+        </div>
         <div id="ai-output"></div>
       </div>
 
@@ -908,13 +946,13 @@ div, input, textarea { box-sizing: border-box; }
         </div>
         <div class="dlg-row">
           <div class="dlg-label">模型名称</div>
-          <input id="ai-model" type="text" class="dlg-input" placeholder="qwen3.5-9b"></input>
+          <input id="ai-model" type="text" class="dlg-input" placeholder="google/gemma-4-e2b"></input>
         </div>
         <div class="dlg-row">
           <div class="dlg-label">上下文长度</div>
           <input id="ai-context-tokens" type="text" class="dlg-input" placeholder="1792"></input>
         </div>
-        <div class="ai-settings-tip" style="margin:2px 0 4px 0;">单位 tokens，请填与 LM Studio 里模型的 Context Length 一致（gemma-4-e2b 默认 1792）。搜索时超出这个长度的记录不会发给模型，只在本地展示。</div>
+        <div class="ai-settings-tip" style="margin:2px 0 4px 0;">单位 tokens，请填与 LM Studio 里模型的 Context Length 一致（gemma-4-e2b 默认 1792）。搜索、对话和附件都会按这个长度限制；带附件时如果估算超限，会直接提示且不发送请求。</div>
         <div class="ai-settings-actions">
           <div style="width:1*;"></div>
           <div class="btn-sm danger" data-act="ai-clear-key">清除密钥</div>
@@ -922,7 +960,7 @@ div, input, textarea { box-sizing: border-box; }
           <div class="btn-sm primary" data-act="ai-settings-save">保存配置</div>
         </div>
         <div id="ai-config-status"></div>
-        <div class="ai-settings-tip" style="margin-top:8px;">生成、搜索和自由对话会把当前项目列表发送给上述模型，用于识别语音项目号；搜索还会发送选中的本地记录。请只配置你信任的内网或模型服务。</div>
+        <div class="ai-settings-tip" style="margin-top:8px;">生成、搜索和自由对话会把当前项目列表发送给上述模型，用于识别语音项目号；搜索还会发送选中的本地记录。添加附件后，文本文件正文、文件夹内文件名或二进制文件信息也会发送给模型，请只选择可信且允许外发的资料。</div>
       </div>
     </div>
     <div class="dlg-foot">

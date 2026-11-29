@@ -126,6 +126,7 @@ type StoreData struct {
 	ProjectAliases  map[string][]string `json:"projectAliases,omitempty"` // 项目别名（项目ID -> 别名列表）
 	DlgSizes        map[string][2]int   `json:"dlgSizes,omitempty"`       // 子界面记住的宽高（"note"->[w,h]）
 	DlgPositions    map[string][2]int   `json:"dlgPositions,omitempty"`   // 子界面记住的位置（"note"->[left,top]）
+	WindowSize      [2]int              `json:"windowSize,omitempty"`     // 上次正常窗口客户区宽高 [w,h]
 	AI              AISettings          `json:"ai,omitempty"`             // 大模型连接配置（不含密钥）
 	Categories      []Category          `json:"-"`
 }

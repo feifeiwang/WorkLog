@@ -18,6 +18,7 @@ type aiEvent struct {
 	text       string
 	generation *AIGeneration
 	search     *AISearchResponse
+	summary    *AISummaryResponse
 	err        error
 }
 
@@ -38,10 +39,15 @@ func buildSearchRecords() []SearchRecord {
 	for _, pid := range app.data.allProjectIDs() {
 		for _, it := range app.items[pid] {
 			text := it.Text
+			recordTime := it.Time
 			if it.Type == TypeTodo {
 				text = "待办：" + text
 				if it.Done {
 					text += "（已完成）"
+					// 已完成待办按完成时间归入总结周期，避免本周完成旧待办却漏掉。
+					if !it.DoneTime.IsZero() {
+						recordTime = it.DoneTime
+					}
 				}
 			}
 			for _, st := range it.SubTodos {
@@ -49,21 +55,26 @@ func buildSearchRecords() []SearchRecord {
 			}
 			out = append(out, SearchRecord{
 				ID: it.ID, Kind: it.Type, Text: truncateRunes(text, 800),
-				Date:    it.Time.In(time.Local).Format("2006-01-02 15:04:00"),
-				Project: app.data.projectName(it.ProjectID),
+				Date:    recordTime.In(time.Local).Format("2006-01-02 15:04:00"),
+				Project: strings.Join(app.data.projectNamesText(itemProjects(it)), "、"),
 			})
 		}
 	}
 	for _, p := range app.probs {
 		var parts []string
 		parts = append(parts, "问题："+p.Name, p.ProfileText)
+		// 问题档案可能很早创建，但本周新增过纪实；按最近一次纪实时间归入周期总结。
+		recordTime := p.Time
 		for _, e := range p.Log {
 			parts = append(parts, e.Time.In(time.Local).Format("2006-01-02")+" "+e.Text)
+			if e.Time.After(recordTime) {
+				recordTime = e.Time
+			}
 		}
 		out = append(out, SearchRecord{
 			ID: p.ID, Kind: "problem", Text: truncateRunes(strings.Join(parts, "\n"), 1000),
-			Date:    p.Time.In(time.Local).Format("2006-01-02 15:04:00"),
-			Project: app.data.projectName(p.ProjectID),
+			Date:    recordTime.In(time.Local).Format("2006-01-02 15:04:00"),
+			Project: strings.Join(app.data.projectNamesText(probProjects(p)), "、"),
 		})
 	}
 	return out
@@ -105,10 +116,32 @@ func renderAIDialog() {
 			el.SetStyle("display", "block")
 			el.Update(true, false, true, false, true)
 		}
-		setAIInputHint()
+		summary := app.aiMode == "summary"
+		for _, id := range []string{"ai-compose", "ai-input-hint", "ai-attachments"} {
+			if el := app.gw.GetElementById(id); el != nil {
+				if summary {
+					el.Hide()
+				} else {
+					el.Show()
+				}
+			}
+		}
+		if el := app.gw.GetElementById("ai-summary-panel"); el != nil {
+			if summary {
+				el.AddClass("show")
+				el.SetStyle("display", "block")
+				el.Update(true, false, true, false, true)
+			} else {
+				el.Hide()
+			}
+		}
+		if !summary {
+			setAIInputHint()
+		}
 	}
 	renderAIOutput()
 	renderAIConfigStatus()
+	renderAIAttachments()
 	if wrap := app.gw.GetElementById("ai-save-all-wrap"); wrap != nil {
 		if app.aiMode == "create" && len(app.aiPending) > 0 {
 			wrap.AddClass("show")
@@ -122,7 +155,7 @@ func renderAIDialog() {
 
 func renderAITabs() {
 	modes := []struct{ id, label string }{
-		{"chat", "自由对话"}, {"create", "生成记事/待办"}, {"search", "搜索记录"}, {"settings", "设置"},
+		{"chat", "自由对话"}, {"create", "生成记事/待办"}, {"search", "搜索记录"}, {"summary", "周期总结"}, {"settings", "设置"},
 	}
 	for _, m := range modes {
 		el := app.gw.GetElementById("ai-tab-" + m.id)
@@ -146,6 +179,9 @@ func setAIInputHint() {
 	case "search":
 		placeholder = "例如：研发 124A 上一次充电异常是怎么解决的？十月二十三号我做了什么？"
 		hint = "结合项目列表检索本地记录；Shift+Ctrl+Enter 发送，Enter 换行。"
+	case "summary":
+		placeholder = ""
+		hint = "选择今日、本周或本月，自动读取对应时间段内的本地记录。"
 	default:
 		_ = placeholder
 		_ = hint
@@ -183,7 +219,15 @@ func renderAIOutput() {
 				role = "user"
 				label = "我"
 			}
-			sb.WriteString(`<div class="ai-msg ` + role + `"><div class="ai-msg-label">` + label + `</div><div class="ai-msg-text">` + aiText(msg.Content) + `</div></div>`)
+			sb.WriteString(`<div class="ai-msg ` + role + `"><div class="ai-msg-label">` + label + `</div><div class="ai-msg-text">` + aiText(msg.Content) + `</div>`)
+			if len(msg.Attachments) > 0 {
+				names := make([]string, 0, len(msg.Attachments))
+				for _, link := range msg.Attachments {
+					names = append(names, link.Name)
+				}
+				sb.WriteString(`<div class="ai-msg-attachments">附件：` + aiText(strings.Join(names, "、")) + `</div>`)
+			}
+			sb.WriteString(`</div>`)
 		}
 	case "create":
 		if len(app.aiPending) == 0 {
@@ -221,6 +265,24 @@ func renderAIOutput() {
 				}
 			}
 		}
+	case "summary":
+		if app.aiSummary == nil {
+			sb.WriteString(`<div class="ai-empty">选择今日、本周或本月总结，AI 会读取对应时间段的记事、待办和问题排查记录。</div>`)
+		} else {
+			r := app.aiSummary
+			title := r.Label + "（" + r.From + " 至 " + r.To + "）"
+			sb.WriteString(`<div class="ai-summary-head">` + aiText(title) + `</div>`)
+			sb.WriteString(`<div class="ai-answer">` + aiText(r.Answer) + `</div>`)
+			meta := fmt.Sprintf("本地共 %d 条记录，本次总结 %d 条", r.Total, r.SentCount)
+			if r.Truncated {
+				meta += fmt.Sprintf("；另有 %d 条因上下文限制未发送", r.Total-r.SentCount)
+			}
+			if r.Budget > 0 {
+				meta += fmt.Sprintf("（记录预算 %d 字符）", r.Budget)
+			}
+			sb.WriteString(`<div class="ai-search-meta">` + aiText(meta) + `。</div>`)
+			sb.WriteString(`<div class="ai-summary-actions"><div class="btn-sm primary" data-act="ai-summary-note">另存为记事</div></div>`)
+		}
 	}
 	if app.aiBusy {
 		label := "正在思考..."
@@ -228,6 +290,8 @@ func renderAIOutput() {
 			label = "正在检索历史记录..."
 		} else if app.aiMode == "create" {
 			label = "正在整理内容..."
+		} else if app.aiMode == "summary" {
+			label = "正在总结这段时间的记录..."
 		}
 		sb.WriteString(`<div class="ai-status">` + label + `</div>`)
 	}
@@ -241,9 +305,30 @@ func renderAIOutput() {
 			wrap.Hide()
 		}
 	}
-	if app.aiBusy || len(app.aiMessages) > 0 || len(app.aiPending) > 0 || app.aiSearch != nil {
+	if app.aiBusy || len(app.aiMessages) > 0 || len(app.aiPending) > 0 || app.aiSearch != nil || app.aiSummary != nil {
 		el.SetAttr("scroll-top", "1000000")
 	}
+}
+
+func renderAIAttachments() {
+	if app.gw == nil {
+		return
+	}
+	el := app.gw.GetElementById("ai-attachment-list")
+	if el == nil {
+		return
+	}
+	if len(app.aiAttachments) == 0 {
+		el.SetHtml(`<div class="links-empty">未添加附件</div>`)
+		return
+	}
+	var sb strings.Builder
+	for _, p := range app.aiAttachments {
+		name := baseName(p)
+		sb.WriteString(`<div class="link-edit-row" data-path="` + html.EscapeString(p) + `"><span class="link-edit-path" title="` + html.EscapeString(p) + `">` + html.EscapeString(name) +
+			`</span><div class="link-edit-del" data-act="link-del">×</div></div>`)
+	}
+	el.SetHtml(sb.String())
 }
 
 func renderAIDraft(d AIDraft, index int) string {
@@ -276,6 +361,13 @@ func renderAIDraft(d AIDraft, index int) string {
 			sb.WriteString(`<div>· ` + aiText(sub) + `</div>`)
 		}
 		sb.WriteString(`</div>`)
+	}
+	if len(d.Links) > 0 {
+		names := make([]string, 0, len(d.Links))
+		for _, link := range d.Links {
+			names = append(names, link.Name)
+		}
+		sb.WriteString(`<div class="ai-draft-links">附件：` + aiText(strings.Join(names, "、")) + `</div>`)
 	}
 	sb.WriteString(`<div class="ai-draft-acts"><div class="btn-sm primary" data-act="ai-save-item" data-index="` + fmt.Sprint(index) + `">保存</div><div class="btn-sm" data-act="ai-edit-item" data-index="` + fmt.Sprint(index) + `">复制修改</div></div></div>`)
 	return sb.String()
@@ -365,14 +457,21 @@ func setAIBusy(busy bool) {
 			btn.SetText("发送")
 		}
 	}
-	// 等待模型回包期间显示「停止」，随时可以中断；空闲时隐藏
-	if stop := app.gw.GetElementById("ai-stop"); stop != nil {
-		if busy {
-			stop.SetStyle("display", "block")
-		} else {
-			stop.SetStyle("display", "none")
+	for _, id := range []string{"ai-pick-file", "ai-pick-folder", "ai-summary-day", "ai-summary-week", "ai-summary-month"} {
+		if btn := app.gw.GetElementById(id); btn != nil {
+			btn.SetState(gohl.STATE_DISABLED, busy)
 		}
-		stop.Update(true, false, true, false, true)
+	}
+	// 各页签的停止按钮独立显示：总结页隐藏了输入区，不能用输入框旁的按钮。
+	for _, id := range []string{"ai-stop", "ai-summary-stop"} {
+		if stop := app.gw.GetElementById(id); stop != nil {
+			if busy {
+				stop.SetStyle("display", "block")
+			} else {
+				stop.SetStyle("display", "none")
+			}
+			stop.Update(true, false, true, false, true)
+		}
 	}
 }
 
@@ -408,7 +507,7 @@ func aiFriendlyError(err error) error {
 }
 
 func startAISend() {
-	if app.aiBusy || app.aiMode == "settings" {
+	if app.aiBusy || app.aiMode == "settings" || app.aiMode == "summary" {
 		return
 	}
 	input := strings.TrimSpace(app.gw.GetElementValue("ai-input"))
@@ -429,20 +528,40 @@ func startAISend() {
 		renderAIOutput()
 		return
 	}
+
+	// 附件先在本地组装并做长度检查；任何一步失败都不发模型请求。
+	attachmentContext := ""
+	var attachmentLinks []Link
+	if len(app.aiAttachments) > 0 {
+		attachmentContext, attachmentLinks, err = buildAIAttachmentContext(app.aiAttachments, aiBudgetChars(app.data.AI))
+		if err != nil {
+			app.aiNotice = err.Error()
+			renderAIOutput()
+			return
+		}
+		client = client.WithStrictInputBudget()
+	}
+	modelInput := input
+	if attachmentContext != "" {
+		modelInput += "\n\n" + attachmentContext
+	}
+
 	app.aiNotice = ""
 	app.aiRequestID++
 	requestID := app.aiRequestID
 	mode := app.aiMode
 	now := time.Now()
 	projects := aiProjectOptions()
-	messages := append([]AIChatMessage{}, app.aiMessages...)
+	var messages []AIChatMessage
 	if mode == "chat" {
 		// 上下文预算内保留最近的对话，超出部分不再发给模型（塞不进去，发了也被截断）
 		quoteBudget := aiBudgetChars(app.data.AI) * 60 / 100
-		app.aiMessages = trimChatMessages(app.aiMessages, quoteBudget-len([]rune(input)))
+		app.aiMessages = trimChatMessages(app.aiMessages, quoteBudget-len([]rune(modelInput)))
+		messages = append([]AIChatMessage{}, app.aiMessages...)
 		messages = append([]AIChatMessage{{Role: "system", Content: aiConversationSystem(projects)}}, messages...)
-		messages = append(messages, AIChatMessage{Role: "user", Content: input})
-		app.aiMessages = append(app.aiMessages, AIChatMessage{Role: "user", Content: input})
+		messages = append(messages, AIChatMessage{Role: "user", Content: modelInput})
+		// 界面只回显原始输入和附件名，不把整篇文件正文塞进聊天记录。
+		app.aiMessages = append(app.aiMessages, AIChatMessage{Role: "user", Content: input, Attachments: attachmentLinks})
 		setProgValue("ai-input", "")
 	}
 	records := buildSearchRecords()
@@ -472,20 +591,72 @@ func startAISend() {
 				event.text = reply
 			}
 		case "create":
-			generation, genErr := client.Generate(ctx, input, projects, now)
+			generation, genErr := client.Generate(ctx, modelInput, projects, now)
 			if genErr != nil {
 				event.err = genErr
 			} else {
+				for i := range generation.Items {
+					generation.Items[i].Links = append([]Link(nil), attachmentLinks...)
+				}
 				event.generation = generation
 			}
 		case "search":
-			result, searchErr := client.Search(ctx, input, records, projects, now)
+			result, searchErr := client.Search(ctx, modelInput, records, projects, now)
 			if searchErr != nil {
 				event.err = searchErr
 			} else {
 				event.search = result
 			}
 		}
+	}()
+}
+
+// startAISummary 按日/周/月读取本地记录并直接请求模型总结。
+func startAISummary(period string) {
+	if app.aiBusy || app.aiMode != "summary" {
+		return
+	}
+	now := time.Now()
+	_, _, label, err := summaryPeriodRange(period, now)
+	if err != nil {
+		app.aiNotice = err.Error()
+		renderAIOutput()
+		return
+	}
+	key, err := loadAIAPIKey()
+	if err != nil {
+		app.aiNotice = err.Error()
+		renderAIOutput()
+		return
+	}
+	client, err := NewAIClient(app.data.AI, key)
+	if err != nil {
+		app.aiNotice = err.Error()
+		renderAIOutput()
+		return
+	}
+	// 总结记录由程序按日期范围确定，必须严格预算，超限时不能偷偷重发更少内容。
+	client = client.WithStrictInputBudget()
+	records := buildSearchRecords()
+	app.aiNotice = ""
+	app.aiSummary = nil
+	app.aiRequestID++
+	requestID := app.aiRequestID
+	setAIBusy(true)
+	renderAIOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), aiRequestTimeout)
+	app.aiCancel = cancel
+	go func() {
+		event := aiEvent{requestID: requestID, kind: "summary", text: label}
+		defer func() {
+			cancel()
+			pushAIEvent(event)
+		}()
+		if modelErr := client.EnsureModel(ctx); modelErr != nil {
+			event.err = modelErr
+			return
+		}
+		event.summary, event.err = client.Summarize(ctx, period, records, now)
 	}()
 }
 
@@ -571,6 +742,12 @@ func handleAIEvent(event aiEvent) {
 				app.aiNotice = "没有识别出可保存的记事或待办。"
 			}
 		}
+	case "summary":
+		if event.err != nil {
+			app.aiNotice = "总结失败：" + event.err.Error()
+		} else {
+			app.aiSummary = event.summary
+		}
 	case "search":
 		app.aiRecords = map[string]SearchRecord{}
 		for _, rec := range buildSearchRecords() {
@@ -593,6 +770,12 @@ func handleAIEvent(event aiEvent) {
 		} else {
 			app.aiSearch = event.search
 		}
+	}
+	if event.err == nil && event.kind != "summary" {
+		// 成功发送后清空附件；生成草稿已复制链接，失败时保留供用户重试。
+		// 周期总结不使用附件，不清空用户在别的页签预先选好的附件。
+		app.aiAttachments = nil
+		renderAIAttachments()
 	}
 	renderAIOutput()
 }
@@ -701,7 +884,8 @@ func itemFromAIDraft(d AIDraft) (Item, bool) {
 	}
 	it := Item{
 		ID: newID(), Type: d.Type, Text: d.Text,
-		Time: parseDateTime(d.Date, d.Time),
+		Time:  parseDateTime(d.Date, d.Time),
+		Links: append([]Link(nil), d.Links...),
 	}
 	if d.Type == TypeTodo {
 		it.Urgent = d.Priority == "urgent"
@@ -800,6 +984,11 @@ func editAIItem(index int) {
 		app.gw.GetElementById("todo-cat-label").SetText(catDisplayName(app.todoCatID))
 		renderDraftSubs()
 		renderProjSelection("todo")
+		app.todoDraftLinks = nil
+		for _, link := range d.Links {
+			app.todoDraftLinks = append(app.todoDraftLinks, link.Path)
+		}
+		renderTodoDraftLinks()
 	} else {
 		openNoteDialog("")
 		setProgValue("note-text", d.Text)
@@ -811,7 +1000,23 @@ func editAIItem(index int) {
 		}
 		app.gw.GetElementById("note-cat-label").SetText(catDisplayName(app.noteCatID))
 		renderProjSelection("note")
+		app.draftLinks = nil
+		for _, link := range d.Links {
+			app.draftLinks = append(app.draftLinks, link.Path)
+		}
+		renderDraftLinks()
 	}
+}
+
+// editAISummaryAsNote 把总结复制到记事编辑框，用户可改项目、时间后再保存。
+func editAISummaryAsNote() {
+	text := buildAISummaryNote(app.aiSummary)
+	if text == "" {
+		return
+	}
+	hideDialog("dlg-ai-mask")
+	openNoteDialog("")
+	setProgValue("note-text", text)
 }
 
 func openAISearchRecord(id string) {

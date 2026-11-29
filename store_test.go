@@ -407,10 +407,10 @@ func TestProblemFileRoundTrip(t *testing.T) {
 	dir := useTempDir(t)
 	pr := Problem{
 		ID: "研发-124-屏幕闪烁", Name: "屏幕闪烁", ProjectID: "研发-124",
-		Time:      time.Date(2026, 10, 22, 10, 0, 0, 0, time.Local),
-		ProfileText: "偶发闪烁",
+		Time:         time.Date(2026, 10, 22, 10, 0, 0, 0, time.Local),
+		ProfileText:  "偶发闪烁",
 		ProfileLinks: []Link{{Name: "日志", Path: `D:/logs/a.log`}},
-		Log: []ProblemEntry{{ID: "e1", Text: "重启驱动后复现", Time: time.Now()}},
+		Log:          []ProblemEntry{{ID: "e1", Text: "重启驱动后复现", Time: time.Now()}},
 	}
 	if err := saveProblem(&pr); err != nil {
 		t.Fatal(err)

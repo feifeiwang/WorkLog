@@ -150,14 +150,17 @@ const (
 // ---------- OpenAI 兼容接口 ----------
 
 type AIClient struct {
-	settings AISettings
-	apiKey   string
-	client   *http.Client
+	settings          AISettings
+	apiKey            string
+	client            *http.Client
+	strictInputBudget bool
 }
 
 type AIChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Attachments 仅用于界面回显，不发给模型；真正内容已经拼进 Content。
+	Attachments []Link `json:"-"`
 }
 
 type aiChatRequest struct {
@@ -186,6 +189,50 @@ func NewAIClient(settings AISettings, apiKey string) (*AIClient, error) {
 		apiKey:   strings.TrimSpace(apiKey),
 		client:   newAIHTTPClient(),
 	}, nil
+}
+
+// WithStrictInputBudget 返回一个带“输入超限就不发请求”约束的客户端副本。
+// 只有本次发送带附件时才启用，避免改变原有不含附件的对话/生成行为。
+func (c *AIClient) WithStrictInputBudget() *AIClient {
+	if c == nil || c.strictInputBudget {
+		return c
+	}
+	clone := *c
+	clone.strictInputBudget = true
+	return &clone
+}
+
+func aiOutputReserveTokens(s AISettings) int {
+	budget := aiBudgetChars(s)
+	reserve := budget / 4
+	if reserve < 128 {
+		reserve = 128
+	}
+	if reserve > 1024 {
+		reserve = 1024
+	}
+	if reserve > budget/2 {
+		reserve = budget / 2
+	}
+	return reserve
+}
+
+func aiMessageRunes(messages []AIChatMessage) int {
+	total := 0
+	for _, message := range messages {
+		total += len([]rune(message.Content)) + 8 // 角色和消息包装的保守余量
+	}
+	return total
+}
+
+func (c *AIClient) validateAIInputBudget(messages []AIChatMessage) error {
+	budget := aiBudgetChars(c.settings)
+	reserve := aiOutputReserveTokens(c.settings)
+	used := aiMessageRunes(messages)
+	if used+reserve > budget {
+		return fmt.Errorf("输入内容（含附件）约需 %d tokens，超过当前上下文 %d tokens（需预留 %d 给回答），未发送。请在「设置」里调大上下文或减少附件/记录", used+reserve, budget, reserve)
+	}
+	return nil
 }
 
 // newAIHTTPClient 给连接阶段单独限时：地址填错或服务没启动时几秒内就失败，
@@ -223,6 +270,11 @@ func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMes
 			Role:    "assistant",
 			Content: prefill,
 		})
+	}
+	if c.strictInputBudget {
+		if err := c.validateAIInputBudget(requestMessages); err != nil {
+			return "", err
+		}
 	}
 	body, err := json.Marshal(aiChatRequest{
 		Model:       c.settings.Model,
@@ -603,6 +655,8 @@ type AIDraft struct {
 	DueTime    string   `json:"dueTime,omitempty"`
 	ProjectIDs []string `json:"projectIds,omitempty"`
 	SubTodos   []string `json:"subTodos,omitempty"`
+	// Links 由本地附件列表填入，不接受模型编造路径。
+	Links []Link `json:"-"`
 }
 
 type AIGeneration struct {
@@ -1014,7 +1068,8 @@ func isContextLengthError(err error) bool {
 		strings.Contains(s, "超出模型上下文")
 }
 
-func parseGeneration(raw string) (*AIGeneration, error) {	var gen AIGeneration
+func parseGeneration(raw string) (*AIGeneration, error) {
+	var gen AIGeneration
 	if err := decodeAIJSON(raw, &gen); err != nil {
 		return nil, err
 	}
@@ -1148,6 +1203,10 @@ func (c *AIClient) Generate(ctx context.Context, input string, projects []AIProj
 		{Role: "user", Content: input},
 	})
 	if err != nil && isContextLengthError(err) {
+		if c.strictInputBudget {
+			// 带附件时已经做过本地预算检查；服务端仍报超限就不再降级重发。
+			return nil, err
+		}
 		// 模型上下文太小（实测 gemma 默认只有 1792 tokens）：换成极简提示再来一次，
 		// 少给信息也比直接失败好；项目号交给正文回填兜底。
 		system = buildGeneratePromptTiny(now)
@@ -1390,6 +1449,13 @@ func (c *AIClient) Search(ctx context.Context, query string, records []SearchRec
 		return &AISearchResponse{Result: AISearchResult{Answer: "本地还没有可搜索的记事或待办。"}, Total: 0}, nil
 	}
 	budget := searchRecordBudget(c.settings)
+	if c.strictInputBudget {
+		// 附件已经并入 query，必须先把问题本身占掉的字符扣掉，再给记录分配预算。
+		budget -= len([]rune(query))
+		if budget < 400 {
+			budget = 400
+		}
+	}
 
 	// 快速路径：记录本来就少、一屏能放下，就不必多跑一次规划，省 0.3~1 秒。
 	picked := []SearchRecord(nil)
@@ -1402,6 +1468,9 @@ func (c *AIClient) Search(ctx context.Context, query string, records []SearchRec
 		// 阶段一：AI 说明要哪些数据；规划失败就退化为关键词取数，不阻断搜索。
 		plan, planErr := c.planSearch(ctx, query, records, projects, now)
 		if planErr != nil {
+			if c.strictInputBudget && isContextLengthError(planErr) {
+				return nil, planErr
+			}
 			plan = AISearchPlan{}
 		}
 		plan = fixPlanDates(plan, records, now)

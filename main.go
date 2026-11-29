@@ -69,17 +69,19 @@ type appState struct {
 	// 项目管理界面正在编辑别名的项目 ID（"" = 无）
 	editingAliasPID string
 
-	// AI 助手：模型请求在后台 goroutine 执行，结果通过 channel 回到 UI 定时器。
-	aiMode      string
-	aiMessages  []AIChatMessage
-	aiPending   []AIDraft
-	aiSearch    *AISearchResponse
-	aiRecords   map[string]SearchRecord
-	aiNotice    string
-	aiBusy      bool
-	aiEvents    chan aiEvent
-	aiPolling   bool
-	aiRequestID uint64
+	// AI 助手：模型请求在后台 goroutine 执行，结果通过 channel 回主线程。
+	aiMode        string
+	aiMessages    []AIChatMessage
+	aiPending     []AIDraft
+	aiSearch      *AISearchResponse
+	aiSummary     *AISummaryResponse
+	aiRecords     map[string]SearchRecord
+	aiNotice      string
+	aiBusy        bool
+	aiAttachments []string // 本次要随输入发送的文件/文件夹路径
+	aiEvents      chan aiEvent
+	aiPolling     bool
+	aiRequestID   uint64
 	// aiCancel 取消当前在途的模型请求（"停止"按钮 / 关闭对话框 / 退出时调用）。
 	// 只在主线程读写；后台 goroutine 只调用它本身（context.CancelFunc 并发安全）。
 	aiCancel context.CancelFunc
@@ -107,6 +109,9 @@ const loadMoreStepDays = 5
 
 var app *appState
 
+// 在声明 DPI 感知后读取主屏幕尺寸，避免高分屏下拿到虚拟化尺寸。
+var screenWidth, screenHeight int
+
 func main() {
 	// gohl 会把每次定时器回调、资源加载等调试信息写到 stderr。从终端启动时
 	// 这些行会铺满整个窗口，看起来像程序后面开了个黑框，默认丢弃；
@@ -115,6 +120,7 @@ func main() {
 		log.SetOutput(io.Discard)
 	}
 	setProcessDPIAware() // 高分屏下保证布局像素与物理像素一致
+	screenWidth, screenHeight = getSystemMetrics(0), getSystemMetrics(1)
 	// 捕获主线程 ID（gohl init 已 LockOSThread，main 与窗口消息循环同线程）
 	mainThreadID, _, _ = syscall.SyscallN(procGetCurrentThreadID.Addr())
 
@@ -139,10 +145,11 @@ func main() {
 	app.probs = scanProblems(d.allProjectIDs())
 	save() // 首次运行即落盘，让用户立刻看到数据文件位置
 
+	initialW, initialH := normalizeWindowSize(d.WindowSize, screenWidth, screenHeight)
 	w := gohl.NewWindow(gohl.WindowConfig{
 		Title:        "工作记录",
-		Width:        winW,
-		Height:       winH,
+		Width:        initialW,
+		Height:       initialH,
 		ClassName:    "WorkLogWnd",
 		Frameless:    true,
 		Resize:       true, // 可拖动边缘缩放，像资源管理器窗口
@@ -430,6 +437,7 @@ func onWindowSized() {
 // 拖动过程中为省 CPU 只重绘不测量，松手后把弹性宽高的最终值补算一次，
 // 保证不会出现「拖完某块内容停在旧尺寸」的残留。
 func onWindowSizeEnd() {
+	debugLayout("size-end")
 	hwnd := uintptr(app.gw.GetHwnd())
 	if hwnd == 0 {
 		return
@@ -440,6 +448,48 @@ func onWindowSizeEnd() {
 	repositionVisiblePanels()
 	procInvalidateRect.Call(hwnd, 0, 1)
 	procUpdateWindow.Call(hwnd)
+	rememberWindowSize()
+}
+
+// rememberWindowSize 保存最近一次手动缩放后的正常窗口客户区尺寸。
+// 最大化/最小化时调用不会覆盖用户上次的正常尺寸。
+func rememberWindowSize() {
+	if app == nil || app.gw == nil || app.data == nil {
+		return
+	}
+	hwnd := uintptr(app.gw.GetHwnd())
+	if hwnd == 0 || isZoomed(hwnd) {
+		return
+	}
+	w, h := getClientSize(hwnd)
+	if w < minWinW || h < minWinH {
+		return
+	}
+	if app.data.WindowSize != [2]int{w, h} {
+		app.data.WindowSize = [2]int{w, h}
+		save()
+	}
+}
+
+// normalizeWindowSize 恢复用户保存的尺寸，同时防止旧配置或更换小屏后窗口超出工作区。
+func normalizeWindowSize(saved [2]int, screenW, screenH int) (int, int) {
+	w, h := saved[0], saved[1]
+	if w <= 0 || h <= 0 {
+		w, h = winW, winH
+	}
+	if w < minWinW {
+		w = minWinW
+	}
+	if h < minWinH {
+		h = minWinH
+	}
+	if screenW > 0 && w > screenW {
+		w = screenW
+	}
+	if screenH > 0 && h > screenH {
+		h = screenH
+	}
+	return w, h
 }
 
 // syncWindowShape 让窗口形状（圆角区域）立刻跟上当前客户区尺寸。
@@ -1473,6 +1523,14 @@ func onClick(elem *gohl.Element) {
 
 	case "ai-send":
 		startAISend()
+
+	case "ai-summary":
+		if period, ok := attrOrParent(elem, "data-period"); ok {
+			startAISummary(period)
+		}
+
+	case "ai-summary-note":
+		editAISummaryAsNote()
 
 	case "ai-stop":
 		stopAISend()
@@ -3326,6 +3384,9 @@ func renderTodoDraftLinks() {
 
 // currentLinkTarget 判断当前哪个对话框在最前（选文件按钮共用）
 func currentLinkTarget() string {
+	if el := app.gw.GetElementById("dlg-ai-mask"); el != nil && panelVisible(el) {
+		return "ai"
+	}
 	if el := app.gw.GetElementById("dlg-log-mask"); el != nil && panelVisible(el) {
 		return "log"
 	}
@@ -3340,7 +3401,24 @@ func currentLinkTarget() string {
 
 // addDraftLinkTo 向指定对话框的暂存链接列表添加路径
 func addDraftLinkTo(target, path string) {
+	if path == "" {
+		return
+	}
 	switch target {
+	case "ai":
+		if app.aiBusy {
+			showToast("正在处理，请先停止或等待完成")
+			return
+		}
+		key := strings.ToLower(filepath.Clean(path))
+		for _, p := range app.aiAttachments {
+			if strings.ToLower(filepath.Clean(p)) == key {
+				renderAIAttachments()
+				return
+			}
+		}
+		app.aiAttachments = append(app.aiAttachments, path)
+		renderAIAttachments()
 	case "prob":
 		app.probDraftLinks = append(app.probDraftLinks, path)
 		renderProbDraftLinks()
@@ -3375,6 +3453,19 @@ func removeDraftLinkFrom(target string, elem *gohl.Element) {
 		return out
 	}
 	switch target {
+	case "ai":
+		if app.aiBusy {
+			showToast("正在处理，请先停止或等待完成")
+			return
+		}
+		out := app.aiAttachments[:0]
+		for _, dp := range app.aiAttachments {
+			if dp != p {
+				out = append(out, dp)
+			}
+		}
+		app.aiAttachments = out
+		renderAIAttachments()
 	case "prob":
 		app.probDraftLinks = removeStr(app.probDraftLinks)
 		row.Detach()
@@ -3981,6 +4072,11 @@ func uiTestHook() {
 	case "note":
 		openNoteDialog("")
 		debugLayout("note-open")
+	case "ai-summary":
+		openAIDialog()
+		app.aiMode = "summary"
+		renderAIDialog()
+		debugLayout("ai-summary-open")
 	case "todo":
 		openTodoDialog("")
 	case "noteproj":
