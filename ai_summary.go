@@ -70,7 +70,11 @@ func filterSearchRecordsByDate(records []SearchRecord, from, to time.Time) []Sea
 }
 
 // summaryRecordBudget 给记录正文留出约 60% 上下文，其余留给系统提示、日期说明和回答。
+// 设置里填 0（不限制）时不裁剪记录，全部发给模型。
 func summaryRecordBudget(s AISettings) int {
+	if normalizeAISettings(s).ContextUnlimited {
+		return aiNoBudget
+	}
 	b := aiBudgetChars(s) * 60 / 100
 	if b < 400 {
 		b = 400
@@ -158,9 +162,9 @@ func (c *AIClient) Summarize(ctx context.Context, period string, records []Searc
 	budget := summaryRecordBudget(c.settings)
 	picked := packSummaryRecords(filtered, budget)
 	if len(picked) == 0 {
-		return nil, fmt.Errorf("记录内容超过当前上下文 %d tokens，未发送。请在「设置」里调大上下文", aiBudgetChars(c.settings))
+		return nil, fmt.Errorf("记录内容超过当前上下文 %s，未发送。请在「设置」里调大上下文", aiBudgetLabel(c.settings))
 	}
-	resp.Budget = budget
+	resp.Budget = aiBudgetForReport(c.settings, budget)
 	resp.SentCount = len(picked)
 	resp.Truncated = len(picked) < len(filtered)
 	for _, r := range picked {

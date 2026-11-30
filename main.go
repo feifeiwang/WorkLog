@@ -82,6 +82,12 @@ type appState struct {
 	aiEvents      chan aiEvent
 	aiPolling     bool
 	aiRequestID   uint64
+	// aiStreamText 流式对话目前已收到的正文（后台 goroutine 写入前先复制，只在主线程读取）。
+	aiStreamText string
+	// aiBusySince 本次等待模型的起点，用来在界面上显示“已等待 N 秒”。
+	aiBusySince time.Time
+	// aiTickActive 进度刷新定时器是否已在跑（避免叠加出多条刷新链）。
+	aiTickActive bool
 	// aiCancel 取消当前在途的模型请求（"停止"按钮 / 关闭对话框 / 退出时调用）。
 	// 只在主线程读写；后台 goroutine 只调用它本身（context.CancelFunc 并发安全）。
 	aiCancel context.CancelFunc

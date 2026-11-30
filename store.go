@@ -115,6 +115,10 @@ type AISettings struct {
 	// ContextTokens 模型上下文长度（tokens）。搜索/对话组装上下文时按它限制下发量，
 	// 超过就不发给模型（塞不进去，发了也只会被截断）。0 表示用默认值。
 	ContextTokens int `json:"contextTokens,omitempty"`
+	// ContextUnlimited 在「设置」里把上下文长度填 0 时为 true：
+	// 程序不再按长度裁剪记录与附件，也不做发送前的超限拦截
+	// （模型侧仍受 LM Studio 里 Context Length 的约束，超限时由服务返回错误）。
+	ContextUnlimited bool `json:"contextUnlimited,omitempty"`
 }
 
 // StoreData 主配置（exe 同目录 工作记录.json）：界面设置与 AI 连接配置。

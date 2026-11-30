@@ -867,3 +867,129 @@ func TestGatherSearchRecordsRelax(t *testing.T) {
 		t.Fatalf("描述未标注放宽: %v", desc)
 	}
 }
+
+// 44. 上下文长度填 0 = 不限制：预算放开、发送前不再拦截
+func TestAIContextUnlimitedSkipsBudget(t *testing.T) {
+	s := normalizeAISettings(AISettings{ContextTokens: 4096, ContextUnlimited: true})
+	if !s.ContextUnlimited || s.ContextTokens != 0 {
+		t.Fatalf("不限制设置应保留标记并清空长度: %+v", s)
+	}
+	if got := aiBudgetChars(s); got != aiNoBudget {
+		t.Fatalf("不限制时预算应为哨兵值: %d", got)
+	}
+	if got := searchRecordBudget(s); got != aiNoBudget {
+		t.Fatalf("不限制时搜索记录未放开: %d", got)
+	}
+	if got := summaryRecordBudget(s); got != aiNoBudget {
+		t.Fatalf("不限制时总结记录未放开: %d", got)
+	}
+	if got := aiBudgetForReport(s, searchRecordBudget(s)); got != 0 {
+		t.Fatalf("不限制时界面不应显示预算数字: %d", got)
+	}
+	// 严格预算模式下，超长输入也照常发送
+	var streamFlag bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got aiChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		streamFlag = got.Stream
+		writeAIResponse(t, w, "好的")
+	}))
+	defer server.Close()
+	client, err := NewAIClient(AISettings{BaseURL: server.URL, APIPath: "/chat/completions", Model: "m", ContextUnlimited: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := client.WithStrictInputBudget().Chat(context.Background(), []AIChatMessage{{Role: "user", Content: strings.Repeat("甲", 50000)}})
+	if err != nil || reply != "好的" {
+		t.Fatalf("不限制时不应拦截长输入: reply=%q err=%v", reply, err)
+	}
+	if streamFlag {
+		t.Fatal("普通 Chat 不应请求流式")
+	}
+	// 没有勾选不限制时，填 0 仍按默认长度处理
+	if got := normalizeAISettings(AISettings{ContextTokens: 0}).ContextTokens; got != defaultAIContextTokens {
+		t.Fatalf("填 0 且未选择不限制应回到默认值: %d", got)
+	}
+}
+
+// 45. 流式对话：按 SSE 增量回调累计正文，最终返回完整答案
+func TestAIChatStreamDeliversPartials(t *testing.T) {
+	var gotStream bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got aiChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+		}
+		gotStream = got.Stream
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, ": ping\n\n") // 心跳注释行必须被忽略
+		for _, piece := range []string{"今天", "完成", "装配", "。"} {
+			chunk, _ := json.Marshal(map[string]interface{}{
+				"choices": []map[string]interface{}{{"delta": map[string]interface{}{"content": piece}}},
+			})
+			fmt.Fprintf(w, "data: %s\n\n", chunk)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client, err := NewAIClient(AISettings{BaseURL: server.URL, APIPath: "/chat/completions", Model: "m"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var partials []string
+	reply, err := client.ChatStream(context.Background(), []AIChatMessage{{Role: "user", Content: "总结一下"}}, func(text string) {
+		partials = append(partials, text)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotStream {
+		t.Fatal("ChatStream 应带 stream=true")
+	}
+	if reply != "今天完成装配。" {
+		t.Fatalf("流式拼接不正确: %q", reply)
+	}
+	if len(partials) == 0 || partials[len(partials)-1] != reply {
+		t.Fatalf("最后一次回调应是完整正文: %v", partials)
+	}
+	for i := 1; i < len(partials); i++ {
+		if len(partials[i]) < len(partials[i-1]) || !strings.HasPrefix(reply, partials[i]) {
+			t.Fatalf("中间增量必须是递增前缀: %v", partials)
+		}
+	}
+}
+
+// 46. 流式的两种退化：服务忽略 stream 直接回整包 JSON；流里带 error 负载
+func TestAIChatStreamFallbackAndError(t *testing.T) {
+	jsonServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAIResponse(t, w, "整包回答")
+	}))
+	defer jsonServer.Close()
+	client, err := NewAIClient(AISettings{BaseURL: jsonServer.URL, APIPath: "/chat/completions", Model: "m"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := ""
+	reply, err := client.ChatStream(context.Background(), []AIChatMessage{{Role: "user", Content: "hi"}}, func(text string) { seen = text })
+	if err != nil || reply != "整包回答" || seen != "整包回答" {
+		t.Fatalf("服务不支持流式时应退回整包解析: reply=%q seen=%q err=%v", reply, seen, err)
+	}
+
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"error\":{\"message\":\"模型显存不足\"}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer errServer.Close()
+	client2, err := NewAIClient(AISettings{BaseURL: errServer.URL, APIPath: "/chat/completions", Model: "m"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client2.ChatStream(context.Background(), []AIChatMessage{{Role: "user", Content: "hi"}}, func(string) {}); err == nil || !strings.Contains(err.Error(), "模型显存不足") {
+		t.Fatalf("流内 error 应报出来: %v", err)
+	}
+}

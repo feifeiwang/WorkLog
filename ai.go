@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +34,12 @@ const (
 	defaultAIContextTokens = 1792
 	minAIContextTokens     = 512
 	maxAIContextTokens     = 131072
+	// aiNoBudget 是「上下文不限制」（设置里填 0）时使用的预算哨兵，
+	// 大到任何打包/截断逻辑都等于不裁剪；真正的上限由模型服务自己判断。
+	aiNoBudget = 1 << 30
+	// aiAttachmentReadRuneCap 即使选择不限制，单个文本附件最多也只读这么多字符，
+	// 避免误选一个超大文件把内存撑爆。
+	aiAttachmentReadRuneCap = 200000
 	// aiPromptCatalogBudget 生成提示词里项目清单的字符预算。
 	// 本地小模型（gemma-4-e2b）默认上下文只有 1792 tokens，清单过长会挤掉格式要求。
 	aiPromptCatalogBudget = 420
@@ -55,7 +63,11 @@ func normalizeAISettings(s AISettings) AISettings {
 	if s.Model == "" {
 		s.Model = d.Model
 	}
-	// 上下文长度：本地小模型常见 1792，默认就按这个保守值；用户可在设置里改大。
+	// 上下文长度：填 0 = 不限制（不再钳制，也不做超限拦截）；留空或负数按默认值。
+	if s.ContextUnlimited {
+		s.ContextTokens = 0
+		return s
+	}
 	if s.ContextTokens <= 0 {
 		s.ContextTokens = d.ContextTokens
 	}
@@ -179,6 +191,17 @@ type aiChatResponse struct {
 	Error json.RawMessage `json:"error"`
 }
 
+// aiChatStreamChunk 是 stream=true 时 SSE 每行 data: 里的 JSON 片段。
+// 服务端在思考/工具阶段会发 content:null，json 把 null 解到 string 上等于留空，不用特殊处理。
+type aiChatStreamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Error json.RawMessage `json:"error"`
+}
+
 func NewAIClient(settings AISettings, apiKey string) (*AIClient, error) {
 	settings = normalizeAISettings(settings)
 	if err := settings.Validate(); err != nil {
@@ -217,6 +240,22 @@ func aiOutputReserveTokens(s AISettings) int {
 	return reserve
 }
 
+// aiBudgetLabel 给提示文案用：不限制时不要打印哨兵数字。
+func aiBudgetLabel(s AISettings) string {
+	if normalizeAISettings(s).ContextUnlimited {
+		return "不限制"
+	}
+	return fmt.Sprint(normalizeAISettings(s).ContextTokens) + " tokens"
+}
+
+// aiBudgetForReport 界面上展示预算时，把「不限制」折成 0（0 表示不显示这项说明）。
+func aiBudgetForReport(s AISettings, budget int) int {
+	if normalizeAISettings(s).ContextUnlimited {
+		return 0
+	}
+	return budget
+}
+
 func aiMessageRunes(messages []AIChatMessage) int {
 	total := 0
 	for _, message := range messages {
@@ -226,6 +265,9 @@ func aiMessageRunes(messages []AIChatMessage) int {
 }
 
 func (c *AIClient) validateAIInputBudget(messages []AIChatMessage) error {
+	if normalizeAISettings(c.settings).ContextUnlimited {
+		return nil // 设置里填 0 = 不限制，长度交给模型服务判断
+	}
 	budget := aiBudgetChars(c.settings)
 	reserve := aiOutputReserveTokens(c.settings)
 	used := aiMessageRunes(messages)
@@ -257,9 +299,21 @@ func (c *AIClient) Chat(ctx context.Context, messages []AIChatMessage) (string, 
 	return c.chatWithTemperature(ctx, messages, 0.2)
 }
 
+// ChatStream 与 Chat 等价，但用 stream=true 收 SSE 增量，
+// 边生成边把「目前已累计的正文」回调给界面，用户不会对着一个静止的“正在思考”干等。
+func (c *AIClient) ChatStream(ctx context.Context, messages []AIChatMessage, onDelta func(string)) (string, error) {
+	return c.chatCore(ctx, messages, 0.2, onDelta)
+}
+
 // chatWithTemperature 允许调用方指定采样温度：取数规划这类“要结构不要发挥”的场景用 0，
 // 输出更稳定，小模型不容易临时改成反问或散文。
 func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMessage, temperature float64) (string, error) {
+	return c.chatCore(ctx, messages, temperature, nil)
+}
+
+// chatCore 发一次对话请求。onDelta 不为 nil 时改用流式返回，
+// 其余逻辑（预填、预算校验、错误翻译）与非流式完全一致。
+func (c *AIClient) chatCore(ctx context.Context, messages []AIChatMessage, temperature float64, onDelta func(string)) (string, error) {
 	endpoint, err := c.settings.Endpoint()
 	if err != nil {
 		return "", err
@@ -280,7 +334,7 @@ func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMes
 		Model:       c.settings.Model,
 		Messages:    requestMessages,
 		Temperature: temperature,
-		Stream:      false,
+		Stream:      onDelta != nil,
 	})
 	if err != nil {
 		return "", fmt.Errorf("构造模型请求失败：%w", err)
@@ -290,7 +344,11 @@ func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMes
 		return "", fmt.Errorf("构造模型连接失败：%w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	if onDelta != nil {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
@@ -299,12 +357,21 @@ func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMes
 		return "", fmt.Errorf("无法连接模型服务，请检查地址、网络和服务状态：%w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxAIResponseLen))
+		return "", friendlyAIHTTPError(resp.StatusCode, raw)
+	}
+	if onDelta == nil {
+		return readAIChatReply(resp)
+	}
+	return readAIChatStream(resp, onDelta)
+}
+
+// readAIChatReply 读取非流式响应：整包 JSON 取 choices[0].message.content。
+func readAIChatReply(resp *http.Response) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAIResponseLen))
 	if err != nil {
 		return "", fmt.Errorf("读取模型响应失败：%w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", friendlyAIHTTPError(resp.StatusCode, raw)
 	}
 	var out aiChatResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -317,6 +384,86 @@ func (c *AIClient) chatWithTemperature(ctx context.Context, messages []AIChatMes
 		return "", fmt.Errorf("模型没有返回文字内容，请检查模型名称和接口兼容性")
 	}
 	return strings.TrimSpace(out.Choices[0].Message.Content), nil
+}
+
+const (
+	// aiStreamPushInterval 流式回包推给界面的最小间隔：本地小模型每几毫秒就吐一个 token，
+	// 每次都重画会让 HTMLayout 卡顿，120ms 足够“看得出在动”。
+	aiStreamPushInterval = 120 * time.Millisecond
+	// aiStreamLineCap 单行 SSE 的最长字节数，防止服务发疯把内存吃光。
+	aiStreamLineCap = 4 << 20
+)
+
+// readAIChatStream 解析 OpenAI 兼容的 SSE 流：逐行读 data: {...}，
+// 把 delta.content 累加进 sb，并按 aiStreamPushInterval 回调累计文本。
+// 服务端忽略 stream 参数直接回整包 JSON 时（部分远端网关会这样），退回普通解析。
+func readAIChatStream(resp *http.Response, onDelta func(string)) (string, error) {
+	if strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		out, err := readAIChatReply(resp)
+		if err != nil {
+			return "", err
+		}
+		onDelta(out) // 保持“最后一次回调就是完整正文”的约定，界面不用区分两种返回
+		return out, nil
+	}
+	reader := bufio.NewReaderSize(resp.Body, 64<<10)
+	var sb strings.Builder
+	lastPush := time.Now().Add(-time.Hour)
+	streamErr := ""
+	sawData := false
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > aiStreamLineCap {
+			return "", fmt.Errorf("模型流式响应单行过长，已停止读取")
+		}
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			if strings.HasPrefix(trimmed, "data:") {
+				sawData = true
+				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+				if payload == "[DONE]" {
+					break
+				}
+				var chunk aiChatStreamChunk
+				if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+					// 个别服务会插入非 JSON 的心跳行，忽略即可；真正的问题会在没有正文时暴露
+				} else if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+					streamErr = aiErrorText(chunk.Error)
+				} else if len(chunk.Choices) > 0 {
+					if delta := chunk.Choices[0].Delta.Content; delta != "" {
+						sb.WriteString(delta)
+						if time.Since(lastPush) >= aiStreamPushInterval {
+							lastPush = time.Now()
+							onDelta(sb.String())
+						}
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				break
+			}
+			if sb.Len() > 0 {
+				onDelta(sb.String())
+			}
+			if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
+				return "", readErr
+			}
+			return "", fmt.Errorf("读取模型流式响应失败：%w", readErr)
+		}
+	}
+	if streamErr != "" {
+		return "", fmt.Errorf("模型服务返回错误：%s", streamErr)
+	}
+	out := strings.TrimSpace(sb.String())
+	if out == "" {
+		if !sawData {
+			return "", fmt.Errorf("模型服务没有按流式格式返回内容，请检查 API 路径是否为 /chat/completions")
+		}
+		return "", fmt.Errorf("模型没有返回文字内容，请检查模型名称和接口兼容性")
+	}
+	onDelta(out)
+	return out, nil
 }
 
 func friendlyAIHTTPError(status int, raw []byte) error {
@@ -1298,8 +1445,13 @@ type AISearchResponse struct {
 
 // aiBudgetChars 把“上下文长度（tokens）”换算成可下发的字符预算。
 // 中文大致 1 字符≈1 token，这里按 1:1 保守估算，宁可少给也不冒超限的风险。
+// 设置里填 0（不限制）时返回 aiNoBudget，等于不做裁剪与超限拦截。
 func aiBudgetChars(s AISettings) int {
-	tokens := normalizeAISettings(s).ContextTokens
+	normalized := normalizeAISettings(s)
+	if normalized.ContextUnlimited {
+		return aiNoBudget
+	}
+	tokens := normalized.ContextTokens
 	if tokens <= 0 {
 		tokens = defaultAIContextTokens
 	}
@@ -1307,8 +1459,11 @@ func aiBudgetChars(s AISettings) int {
 }
 
 // searchRecordBudget 记录正文可占的字符预算：约为上下文的一半，
-// 剩下的留给指令、问题与模型输出。
+// 剩下的留给指令、问题与模型输出。选择不限制时不裁剪记录。
 func searchRecordBudget(s AISettings) int {
+	if normalizeAISettings(s).ContextUnlimited {
+		return aiNoBudget
+	}
 	b := aiBudgetChars(s) * 55 / 100
 	if b < 400 {
 		b = 400
@@ -1482,7 +1637,7 @@ func (c *AIClient) Search(ctx context.Context, query string, records []SearchRec
 			Result:   AISearchResult{Answer: "按 AI 给出的范围没有取到记录，可以换个说法或放宽时间范围。"},
 			Total:    total,
 			Requests: requests,
-			Budget:   budget,
+			Budget:   aiBudgetForReport(c.settings, budget),
 		}, nil
 	}
 
@@ -1528,7 +1683,7 @@ func (c *AIClient) Search(ctx context.Context, query string, records []SearchRec
 	if result.Answer == "" {
 		result.Answer = "模型没有返回说明。"
 	}
-	return &AISearchResponse{Result: result, SentCount: len(picked), Total: total, Requests: requests, Budget: budget, SourcesInferred: inferred}, nil
+	return &AISearchResponse{Result: result, SentCount: len(picked), Total: total, Requests: requests, Budget: aiBudgetForReport(c.settings, budget), SourcesInferred: inferred}, nil
 }
 
 // stripCodeFence 去掉 ```json ... ``` 包裹，保留正文。

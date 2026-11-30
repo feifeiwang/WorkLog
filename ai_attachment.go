@@ -26,6 +26,11 @@ func buildAIAttachmentContext(paths []string, maxRunes int) (string, []Link, err
 	if maxRunes <= 0 {
 		return "", nil, fmt.Errorf("当前上下文长度不足以发送附件，请先在「设置」里调大上下文")
 	}
+	// 选择不限制时预算是个很大的哨兵，这里换成单文件硬上限，避免一次读入超大文件。
+	readCap := maxRunes
+	if readCap > aiAttachmentReadRuneCap {
+		readCap = aiAttachmentReadRuneCap
+	}
 	var b strings.Builder
 	links := make([]Link, 0, len(paths))
 	seen := map[string]bool{}
@@ -50,13 +55,13 @@ func buildAIAttachmentContext(paths []string, maxRunes int) (string, []Link, err
 
 		switch {
 		case info.IsDir():
-			listing, err := buildAIFolderListing(p, maxRunes)
+			listing, err := buildAIFolderListing(p, readCap)
 			if err != nil {
 				return "", nil, err
 			}
 			b.WriteString("\n\n【附件：文件夹】" + link.Name + "\n路径：" + p + "\n" + listing)
 		case info.Mode().IsRegular():
-			content, isText, err := readAIAttachmentFile(p, maxRunes)
+			content, isText, err := readAIAttachmentFile(p, readCap)
 			if err != nil {
 				return "", nil, err
 			}
@@ -149,7 +154,7 @@ func readAIAttachmentFile(path string, maxRunes int) (string, bool, error) {
 		return "", false, fmt.Errorf("读取附件失败：%s（%v）", path, err)
 	}
 	if int64(len(raw)) > limit {
-		return "", false, fmt.Errorf("附件「%s」过大，超出当前上下文长度，未发送。请减少文件或调大上下文", baseName(path))
+		return "", false, fmt.Errorf("附件「%s」过大，超出当前上下文允许的单文件大小（最多读取 %d 字符），未发送", baseName(path), maxRunes)
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) || isKnownBinaryExt(path) {
 		return "", false, nil

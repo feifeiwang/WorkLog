@@ -13,9 +13,11 @@ import (
 )
 
 type aiEvent struct {
-	requestID  uint64
-	kind       string
-	text       string
+	requestID uint64
+	kind      string
+	text      string
+	// partial=true 表示这是流式对话的中间增量：只刷新界面显示，不代表请求结束。
+	partial    bool
 	generation *AIGeneration
 	search     *AISearchResponse
 	summary    *AISummaryResponse
@@ -89,7 +91,12 @@ func openAIDialog() {
 	setProgValue("ai-base-url", app.data.AI.BaseURL)
 	setProgValue("ai-api-path", app.data.AI.APIPath)
 	setProgValue("ai-model", app.data.AI.Model)
-	setProgValue("ai-context-tokens", fmt.Sprint(normalizeAISettings(app.data.AI).ContextTokens))
+	// 不限制时输入框回显 0，和「设置」里的填法保持一致
+	if app.data.AI.ContextUnlimited {
+		setProgValue("ai-context-tokens", "0")
+	} else {
+		setProgValue("ai-context-tokens", fmt.Sprint(app.data.AI.ContextTokens))
+	}
 	setProgValue("ai-api-key", "")
 	app.aiNotice = ""
 	renderAIDialog()
@@ -209,7 +216,7 @@ func renderAIOutput() {
 	}
 	switch app.aiMode {
 	case "chat":
-		if len(app.aiMessages) == 0 {
+		if len(app.aiMessages) == 0 && !app.aiBusy {
 			sb.WriteString(`<div class="ai-empty">可以聊天、整理思路，或切换到“生成记事/待办”和“搜索记录”。</div>`)
 		}
 		for _, msg := range app.aiMessages {
@@ -285,15 +292,12 @@ func renderAIOutput() {
 		}
 	}
 	if app.aiBusy {
-		label := "正在思考..."
-		if app.aiMode == "search" {
-			label = "正在检索历史记录..."
-		} else if app.aiMode == "create" {
-			label = "正在整理内容..."
-		} else if app.aiMode == "summary" {
-			label = "正在总结这段时间的记录..."
+		// 流式对话：把已经收到的正文先显示出来，边生成边刷新，而不是只挂着“正在思考”。
+		if app.aiMode == "chat" && app.aiStreamText != "" {
+			sb.WriteString(`<div class="ai-msg assistant"><div class="ai-msg-label">AI</div><div class="ai-msg-text">` +
+				aiText(app.aiStreamText) + `<span class="ai-cursor">▍</span></div></div>`)
 		}
-		sb.WriteString(`<div class="ai-status">` + label + `</div>`)
+		sb.WriteString(`<div class="ai-status" id="ai-status-line">` + aiText(aiProgressLabel()) + `</div>`)
 	}
 	el.SetHtml(sb.String())
 	if wrap := app.gw.GetElementById("ai-save-all-wrap"); wrap != nil {
@@ -308,6 +312,68 @@ func renderAIOutput() {
 	if app.aiBusy || len(app.aiMessages) > 0 || len(app.aiPending) > 0 || app.aiSearch != nil || app.aiSummary != nil {
 		el.SetAttr("scroll-top", "1000000")
 	}
+}
+
+// aiProgressLabel 等待中的状态文案：在做什么 + 已等待多久（+ 流式已收到的字数）。
+// 本地模型首次加载可能十几秒没动静，有这行字用户才知道程序还活着。
+func aiProgressLabel() string {
+	label := "正在思考"
+	switch app.aiMode {
+	case "search":
+		label = "正在检索历史记录"
+	case "create":
+		label = "正在整理内容"
+	case "summary":
+		label = "正在总结这段时间的记录"
+	case "settings":
+		label = "正在测试连接"
+	}
+	seconds := int(time.Since(app.aiBusySince).Seconds())
+	if seconds < 0 {
+		seconds = 0
+	}
+	out := label + "…"
+	if seconds > 0 {
+		out += fmt.Sprintf(" 已等待 %d 秒", seconds)
+	}
+	if app.aiMode == "chat" && app.aiStreamText != "" {
+		out += fmt.Sprintf("，已收到 %d 字", len([]rune(app.aiStreamText)))
+	}
+	return out
+}
+
+// refreshAIProgress 只改状态行文字，不重建整个输出区，避免每半秒闪一次。
+func refreshAIProgress() {
+	if !app.aiBusy || app.gw == nil {
+		return
+	}
+	if el := app.gw.GetElementById("ai-status-line"); el != nil {
+		el.SetText(aiProgressLabel())
+	}
+	// 设置页的“测试连接”没有输出区状态行，进度写在配置状态行上。
+	if app.aiMode == "settings" {
+		if el := app.gw.GetElementById("ai-config-status"); el != nil {
+			el.SetText(aiProgressLabel())
+		}
+	}
+}
+
+// ensureAIProgressTick 等待期间每 500ms 刷新一次“已等待 N 秒”，请求结束就自动停链。
+func ensureAIProgressTick() {
+	if app.aiTickActive {
+		return
+	}
+	app.aiTickActive = true
+	var tick func()
+	tick = func() {
+		if !app.aiBusy || app.gw == nil {
+			app.aiTickActive = false
+			return
+		}
+		refreshAIProgress()
+		app.gw.SetTimer(500, tick)
+	}
+	app.gw.SetTimer(500, tick)
 }
 
 func renderAIAttachments() {
@@ -395,7 +461,11 @@ func renderAIConfigStatus() {
 	} else if err != nil {
 		keyState = err.Error()
 	}
-	el.SetText("当前模型：" + app.data.AI.Model + "；上下文 " + fmt.Sprint(normalizeAISettings(app.data.AI).ContextTokens) + " tokens；" + keyState)
+	contextLabel := "上下文不限制"
+	if !app.data.AI.ContextUnlimited {
+		contextLabel = "上下文 " + fmt.Sprint(normalizeAISettings(app.data.AI).ContextTokens) + " tokens"
+	}
+	el.SetText("当前模型：" + app.data.AI.Model + "；" + contextLabel + "；" + keyState)
 }
 
 // trimChatMessages 从最早的消息开始丢弃，直到总字数落在预算内。
@@ -448,6 +518,13 @@ func onAppKey(elem *gohl.Element, params *gohl.KeyParams) bool {
 
 func setAIBusy(busy bool) {
 	app.aiBusy = busy
+	if busy {
+		app.aiStreamText = ""
+		app.aiBusySince = time.Now()
+		ensureAIProgressTick()
+	} else {
+		app.aiStreamText = ""
+	}
 
 	if btn := app.gw.GetElementById("ai-send"); btn != nil {
 		btn.SetState(gohl.STATE_DISABLED, busy)
@@ -487,7 +564,15 @@ func stopAISend() {
 		return
 	}
 	app.aiRequestID++
+	// setAIBusy(false) 会清掉流式缓冲，先把已收到的部分取出来留档
+	partial := strings.TrimSpace(app.aiStreamText)
 	setAIBusy(false)
+	if app.aiMode == "chat" && partial != "" {
+		app.aiMessages = append(app.aiMessages, AIChatMessage{
+			Role:    "assistant",
+			Content: partial + "\n（已中断，以上不是完整回答）",
+		})
+	}
 	app.aiNotice = "已中断本次请求，可以继续输入。"
 	renderAIOutput()
 }
@@ -584,7 +669,10 @@ func startAISend() {
 		}
 		switch mode {
 		case "chat":
-			reply, chatErr := client.Chat(ctx, messages)
+			// 流式接收：模型每吐一段就刷新界面，用户能看到字在长出来。
+			reply, chatErr := client.ChatStream(ctx, messages, func(text string) {
+				pushAIPartial(requestID, text)
+			})
 			if chatErr != nil {
 				event.err = chatErr
 			} else {
@@ -673,6 +761,23 @@ func pushAIEvent(event aiEvent) {
 	ensureAIPoll()
 }
 
+// pushAIPartial 由流式回调调用：把“目前累计到的正文”送回主线程刷新界面。
+// 增量是非阻塞发送——缓冲区满就直接丢掉这条，下一条会带上更全的文本，
+// 绝不能因为界面没来得及刷就把模型请求卡住。
+func pushAIPartial(requestID uint64, text string) {
+	select {
+	case app.aiEvents <- aiEvent{requestID: requestID, kind: "chat", text: text, partial: true}:
+	default:
+		return
+	}
+	if trayHwnd != 0 {
+		if r, _, _ := procPostMessage.Call(trayHwnd, wmAIResult, 0, 0); r != 0 {
+			return
+		}
+	}
+	ensureAIPoll()
+}
+
 // drainAIEvents 在主线程取空待处理结果
 func drainAIEvents() {
 	for {
@@ -706,6 +811,12 @@ func ensureAIPoll() {
 
 func handleAIEvent(event aiEvent) {
 	if event.requestID != app.aiRequestID {
+		return
+	}
+	// 流式中间结果：只更新已收到的正文，请求还在跑，不能动 busy/cancel 状态
+	if event.partial {
+		app.aiStreamText = event.text
+		renderAIOutput()
 		return
 	}
 	// 结果已到，释放 cancel，避免稍后误取消新请求
@@ -781,12 +892,33 @@ func handleAIEvent(event aiEvent) {
 }
 
 func saveAISettings() {
-	contextTokens, _ := strconv.Atoi(strings.TrimSpace(app.gw.GetElementValue("ai-context-tokens")))
+	// 上下文长度：填 0 = 不限制；留空回落到默认长度；填了但不是数字/负数就当场提示，不静默改值。
+	rawTokens := strings.TrimSpace(app.gw.GetElementValue("ai-context-tokens"))
+	contextTokens := 0
+	unlimited := false
+	if rawTokens != "" {
+		parsed, err := strconv.Atoi(rawTokens)
+		if err != nil {
+			app.aiNotice = "上下文长度请填数字；填 0 表示不限制，留空则用默认值。"
+			renderAIOutput()
+			return
+		}
+		if parsed < 0 {
+			app.aiNotice = "上下文长度不能是负数；填 0 表示不限制。"
+			renderAIOutput()
+			return
+		}
+		if parsed == 0 {
+			unlimited = true
+		}
+		contextTokens = parsed
+	}
 	settings := normalizeAISettings(AISettings{
-		BaseURL:       strings.TrimSpace(app.gw.GetElementValue("ai-base-url")),
-		APIPath:       strings.TrimSpace(app.gw.GetElementValue("ai-api-path")),
-		Model:         strings.TrimSpace(app.gw.GetElementValue("ai-model")),
-		ContextTokens: contextTokens,
+		BaseURL:          strings.TrimSpace(app.gw.GetElementValue("ai-base-url")),
+		APIPath:          strings.TrimSpace(app.gw.GetElementValue("ai-api-path")),
+		Model:            strings.TrimSpace(app.gw.GetElementValue("ai-model")),
+		ContextTokens:    contextTokens,
+		ContextUnlimited: unlimited,
 	})
 	if err := settings.Validate(); err != nil {
 		app.aiNotice = err.Error()
